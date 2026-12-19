@@ -11,6 +11,9 @@ use forja_core::{Buffer, bracket_pair, can_fold, from_lsp, is_word, line_len};
 use forja_lsp::Diagnostic;
 use std::sync::Arc;
 
+/// Clave de memoria con la que la ventana pide el foco para el editor (F6, Ctrl+1, cambiar de pestaña).
+pub const FOCUS: &str = "forja:foco-editor";
+
 /// Lo que el editor toma de la apariencia.
 pub struct Opts {
     pub theme: String,
@@ -142,8 +145,14 @@ fn lay(ui: &egui::Ui, d: &Doc, line: usize, font: &FontId, plain: Color32, lh: f
 }
 
 /// Teclas del editor. `true` si cambió el texto o algún cursor.
-fn key_press(b: &mut Buffer, v: usize, key: Key, m: Modifiers, page: isize) -> bool {
+fn key_press(b: &mut Buffer, v: usize, key: Key, m: Modifiers, page: isize, ro: bool) -> bool {
     let (ctrl, shift, alt) = (m.command, m.shift, m.alt);
+    // Solo lectura: se puede mover el cursor y seleccionar, nada más.
+    let edits = matches!(key, Key::Backspace | Key::Delete | Key::Enter | Key::Tab | Key::Z | Key::Y)
+        || alt && !ctrl && matches!(key, Key::ArrowUp | Key::ArrowDown);
+    if ro && edits {
+        return false;
+    }
     match key {
         Key::ArrowLeft => b.left(v, shift, ctrl),
         Key::ArrowRight => b.right(v, shift, ctrl),
@@ -184,8 +193,9 @@ fn key_press(b: &mut Buffer, v: usize, key: Key, m: Modifiers, page: isize) -> b
 }
 
 /// Un evento con el editor enfocado. `true` si cambió el texto o algún cursor.
-fn handle(ui: &egui::Ui, b: &mut Buffer, v: usize, e: &Event, page: isize, preedit: &mut Option<String>) -> bool {
+fn handle(ui: &egui::Ui, b: &mut Buffer, v: usize, e: &Event, page: isize, preedit: &mut Option<String>, ro: bool) -> bool {
     match e {
+        Event::Text(_) | Event::Paste(_) | Event::Ime(_) if ro => return false,
         Event::Text(t) if t != "\n" && t != "\r" => b.type_text(v, t),
         Event::Paste(t) => b.paste(v, &t.replace("\r\n", "\n")),
         Event::Copy | Event::Cut => {
@@ -194,7 +204,7 @@ fn handle(ui: &egui::Ui, b: &mut Buffer, v: usize, e: &Event, page: isize, preed
                 return false;
             }
             ui.ctx().copy_text(s);
-            if matches!(e, Event::Cut) {
+            if matches!(e, Event::Cut) && !ro {
                 b.paste(v, "");
             }
         }
@@ -208,7 +218,7 @@ fn handle(ui: &egui::Ui, b: &mut Buffer, v: usize, e: &Event, page: isize, preed
             }
             b.type_text(v, t);
         }
-        Event::Key { key, pressed: true, modifiers, .. } => return key_press(b, v, *key, *modifiers, page),
+        Event::Key { key, pressed: true, modifiers, .. } => return key_press(b, v, *key, *modifiers, page, ro),
         _ => return false,
     }
     true
@@ -240,6 +250,9 @@ pub fn editor(
         d.text.select(v, c, c);
         ui.memory_mut(|m| m.request_focus(id));
     }
+    if pane == 0 && ui.data_mut(|m| m.remove_temp::<bool>(egui::Id::NULL.with(FOCUS))).is_some() {
+        ui.memory_mut(|m| m.request_focus(id));
+    }
     if let Some((a, b)) = reveal {
         d.text.select(v, a, b);
     }
@@ -252,7 +265,7 @@ pub fn editor(
         ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
         let page = ((ui.available_height() / lh) as isize - 2).max(1);
         for e in ui.input(|i| i.filtered_events(&filter)) {
-            moved |= handle(ui, &mut d.text, v, &e, page, &mut preedit);
+            moved |= handle(ui, &mut d.text, v, &e, page, &mut preedit, d.readonly.is_some());
         }
     }
     if moved {

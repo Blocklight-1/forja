@@ -46,6 +46,7 @@ fn paint_file_icon(ui: &egui::Ui, pos: egui::Pos2, path: &Path, size: f32) {
 pub fn icon_button(ui: &mut egui::Ui, icon: &str, tip: &str) -> Response {
     let s = ui.spacing().interact_size.y;
     let (rect, r) = ui.allocate_exact_size(Vec2::splat(s), Sense::click());
+    focus_ring(ui, &r, rect);
     let t = hover_t(ui, r.id, r.hovered());
     let radius = ui.visuals().widgets.inactive.corner_radius;
     if t > 0.0 {
@@ -75,6 +76,7 @@ pub fn side_tab(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -> R
     let galley = ui.painter().layout_no_wrap(format!("{icon} {label}"), font, Color32::PLACEHOLDER);
     let size = galley.size() + Vec2::new(14.0, 10.0);
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    focus_ring(ui, &r, rect);
     let hover = hover_t(ui, r.id, r.hovered());
     let on = ui.ctx().animate_bool_with_time(r.id.with("sel"), selected, ui.style().animation_time);
     let text = mix(ui.visuals().weak_text_color(), ui.visuals().text_color(), hover.max(on));
@@ -91,6 +93,7 @@ pub fn side_tab(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -> R
 pub fn tree_row(ui: &mut egui::Ui, depth: usize, path: &Path, name: &str, selected: bool, dir: Option<bool>) -> Response {
     let h = ui.spacing().interact_size.y;
     let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(120.0), h), Sense::click());
+    focus_ring(ui, &r, rect);
     let t = hover_t(ui, r.id, r.hovered());
     let sel = ui.ctx().animate_bool_with_time(r.id.with("sel"), selected, ui.style().animation_time);
     let painter = ui.painter();
@@ -135,6 +138,7 @@ pub fn file_tab(ui: &mut egui::Ui, path: &Path, name: &str, selected: bool, dirt
     let w = galley.size().x + size * 4.2;
     let h = ui.spacing().interact_size.y + 8.0;
     let (rect, r) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    focus_ring(ui, &r, rect);
     let t = hover_t(ui, r.id, r.hovered());
     let on = ui.ctx().animate_bool_with_time(r.id.with("sel"), selected, ui.style().animation_time);
     let v = ui.visuals();
@@ -217,5 +221,12 @@ impl Toasts {
                 }
             });
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    }
+}
+
+/// Anillo de foco de los componentes propios: sin él no se ve dónde está el teclado (Tab, flechas, F6).
+fn focus_ring(ui: &egui::Ui, r: &Response, rect: Rect) {
+    if r.has_focus() {
+        ui.painter().rect_stroke(rect.shrink(0.5), 3.0, egui::Stroke::new(1.5, accent(ui)), egui::StrokeKind::Inside);
     }
 }

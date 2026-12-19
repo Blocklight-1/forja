@@ -1,6 +1,7 @@
 //! Ventana de Forja: árbol de carpetas, pestañas y editor.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod disk;
 mod edit;
 mod git;
 mod look;
@@ -14,6 +15,7 @@ use forja_config::{Settings, Side};
 use parts::ph;
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use egui::text::{CCursor, CCursorRange};
+use disk::{Disk, Warn};
 use forja_core::{Buffer, Rope, from_lsp, lsp_pos};
 use forja_lsp::{Completion, Event};
 use view::{Opts, editor};
@@ -111,33 +113,12 @@ fn main() -> eframe::Result {
     )
 }
 
-/// Cómo estaba el archivo en disco, para guardarlo igual.
-#[derive(Clone, Copy, Default)]
-struct Disk {
-    crlf: bool,
-    /// Empezaba con la marca de orden de bytes de UTF-8. El editor y el servidor LSP la ven fuera del texto
-    /// (si no, el servidor de Dart cuenta las columnas sin ella y las ediciones caen un carácter antes).
-    bom: bool,
-}
-
-/// El editor trabaja con `\n` y sin BOM; el archivo vuelve a disco con los saltos y la marca que tenía.
-// shortcut: un archivo con saltos mezclados se guarda todo en CRLF; detectar por línea si molesta.
-fn from_disk(raw: String) -> (String, Disk) {
-    let bom = raw.starts_with('\u{feff}');
-    let raw = if bom { raw['\u{feff}'.len_utf8()..].to_owned() } else { raw };
-    let crlf = raw.contains("\r\n");
-    (if crlf { raw.replace("\r\n", "\n") } else { raw }, Disk { crlf, bom })
-}
-
-fn to_disk(text: &str, disk: Disk) -> String {
-    let text = if disk.crlf { text.replace('\n', "\r\n") } else { text.to_owned() };
-    if disk.bom { format!("\u{feff}{text}") } else { text }
-}
-
 struct Doc {
     path: PathBuf,
     /// Texto, cursores de cada vista, pliegues y deshacer.
     text: Buffer,
+    /// Solo lectura hasta que se pulse «Editar igualmente»: UTF-8 roto o binario.
+    readonly: Option<Warn>,
     colors: forja_syntax::Colors,
     /// Caracteres de la línea más larga vista, para el ancho de la barra de desplazamiento.
     wide: usize,
@@ -207,10 +188,10 @@ fn apply_lsp(d: &mut Doc, edits: &[forja_lsp::Edit]) {
 }
 
 impl Doc {
-    fn new(path: PathBuf, text: &str, disk: Disk) -> Doc {
+    fn new(path: PathBuf, text: &str, disk: Disk, readonly: Option<Warn>) -> Doc {
         let mtime = mtime(&path);
         let text = Buffer::new(text);
-        Doc { path, text, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal: None, preview_text: None, changed: false, mtime, conflict: false }
+        Doc { path, text, readonly, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal: None, preview_text: None, changed: false, mtime, conflict: false }
     }
 
     /// Cursor principal de la vista de la izquierda.
@@ -234,7 +215,10 @@ impl Doc {
     }
 
     fn save(&mut self) -> io::Result<()> {
-        fs::write(&self.path, to_disk(&self.text.rope.to_string(), self.disk))?;
+        if self.readonly.is_some() {
+            return Err(io::Error::other("está en solo lectura; pulsa «Editar igualmente» arriba del editor si quieres guardarlo"));
+        }
+        disk::write(&self.path, &self.text.rope.to_string(), self.disk)?;
         self.dirty = false;
         self.conflict = false;
         self.mtime = mtime(&self.path);
@@ -260,6 +244,12 @@ struct App {
     procs: Vec<forja_tasks::Proc>,
     term: usize,
     term_open: bool,
+    /// Zona donde está el teclado (por F6 o por el último clic); `None` = editor.
+    zone: Option<Zone>,
+    /// Zona a la que llevar el foco en este frame.
+    zone_req: Option<Zone>,
+    /// Alt pulsada sola desde que se apretó (`Some(false)` si se combinó con otra tecla o el ratón).
+    alt_tap: Option<bool>,
     term_input: String,
     /// Dispositivos de Flutter de esta carpeta; `None` mientras se buscan.
     devices: Option<(PathBuf, Arc<Mutex<Option<Vec<(String, String)>>>>)>,
@@ -286,6 +276,16 @@ struct App {
     /// Para mirar los archivos del disco al volver a la ventana o cada poco mientras corre una tarea.
     focused: bool,
     last_check: f64,
+}
+
+/// Zonas de la ventana entre las que se salta con F6 / Mayús+F6.
+#[derive(PartialEq, Clone, Copy)]
+enum Zone {
+    Side,
+    Editor,
+    Chat,
+    Terminal,
+    Menu,
 }
 
 #[derive(Default, PartialEq, Clone, Copy)]
@@ -486,14 +486,10 @@ impl App {
             self.active = i;
             return;
         }
-        match fs::read_to_string(&path) {
-            Ok(raw) => {
-                let (text, disk) = from_disk(raw);
-                self.docs.push(Doc::new(path, &text, disk));
+        match disk::read(&path) {
+            Ok((text, disk, warn)) => {
+                self.docs.push(Doc::new(path, &text, disk, warn));
                 self.active = self.docs.len() - 1;
-            }
-            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-                error(&format!("{} no es texto UTF-8 (¿archivo binario?).", path.display()))
             }
             Err(e) => error(&format!("No se pudo abrir {}: {e}", path.display())),
         }
@@ -570,8 +566,7 @@ impl App {
     /// Vuelve a leer del disco los archivos abiertos sin cambios (tras un reemplazo, un pull o un cambio de rama).
     fn reload_clean(&mut self) {
         for d in self.docs.iter_mut().filter(|d| !d.dirty) {
-            if let Ok(raw) = fs::read_to_string(&d.path) {
-                let (text, disk) = from_disk(raw);
+            if let Ok((text, disk, _)) = disk::read(&d.path) {
                 d.reload(&text, disk);
                 d.mtime = mtime(&d.path);
             }
@@ -585,13 +580,24 @@ impl App {
         }
     }
 
-    fn tree(&mut self, ui: &mut egui::Ui, dir: &Path, depth: usize) {
+    fn tree(&mut self, ui: &mut egui::Ui, dir: &Path, depth: usize, parent: Option<egui::Id>) {
         let entries = self.dirs.entry(dir.to_path_buf()).or_insert_with(|| read_dir_sorted(dir)).clone();
         let active = self.docs.get(self.active).map(|d| d.path.clone());
         for (path, is_dir) in entries {
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let open = is_dir && self.expanded.contains(&path);
             let r = ui.push_id(&path, |ui| parts::tree_row(ui, depth, &path, &name, active.as_ref() == Some(&path), is_dir.then_some(open))).inner;
+            // Con teclado: ↑↓ (las mueve egui), → abre la carpeta, ← la cierra o sube a la carpeta de arriba.
+            if r.has_focus() {
+                let (left, right) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)));
+                if right && is_dir && !open {
+                    self.expanded.insert(path.clone());
+                } else if left && open {
+                    self.expanded.remove(&path);
+                } else if let (true, Some(p)) = (left, parent) {
+                    ui.memory_mut(|m| m.request_focus(p));
+                }
+            }
             if r.clicked() {
                 if !is_dir {
                     self.open(path.clone());
@@ -602,7 +608,7 @@ impl App {
                 }
             }
             if open {
-                self.tree(ui, &path, depth + 1);
+                self.tree(ui, &path, depth + 1, Some(r.id));
             }
         }
     }
@@ -644,10 +650,9 @@ impl App {
             files += 1;
             if let Some(d) = self.docs.iter_mut().find(|d| d.path == path) {
                 apply_lsp(d, &list);
-            } else if let Ok(raw) = fs::read_to_string(&path) {
-                let (mut text, disk) = from_disk(raw);
+            } else if let Ok((mut text, disk, None)) = disk::read(&path) {
                 forja_lsp::apply_edits(&mut text, &list);
-                if let Err(e) = fs::write(&path, to_disk(&text, disk)) {
+                if let Err(e) = disk::write(&path, &text, disk) {
                     error(&format!("No se pudo escribir {}: {e}", path.display()));
                 }
             }
@@ -872,6 +877,7 @@ impl App {
                 .desired_width(f32::INFINITY)
                 .hint_text("Escribe un comando o una respuesta y pulsa Intro");
             let r = ui.add_enabled(p.running(), input);
+            take_focus(&mut self.zone_req, &mut self.zone, Zone::Terminal, &r);
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 let line = std::mem::take(&mut self.term_input);
                 p.send(&format!("{line}\n"));
@@ -992,8 +998,7 @@ impl App {
                         if d.dirty {
                             let msg = format!("{} tenía cambios sin guardar: no lo recargo", d.name());
                             self.chat.msgs.push((Who::Note, msg));
-                        } else if let Ok(raw) = fs::read_to_string(&path) {
-                            let (text, disk) = from_disk(raw);
+                        } else if let Ok((text, disk, _)) = disk::read(&path) {
                             d.reload(&text, disk);
                             d.mtime = mtime(&path);
                         }
@@ -1178,6 +1183,7 @@ impl App {
         ui.weak(&c.usage);
         let input = egui::TextEdit::multiline(&mut c.input).desired_rows(3).desired_width(f32::INFINITY).hint_text("Pregunta al modelo (Ctrl+Intro envía)");
         let r = ui.add(input);
+        take_focus(&mut self.zone_req, &mut self.zone, Zone::Chat, &r);
         let ctrl_enter = r.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
         let mut send = ctrl_enter;
         ui.horizontal(|ui| {
@@ -1273,6 +1279,19 @@ impl App {
         // Con Mayús antes que sin ella: Ctrl+O también acepta Ctrl+Mayús+O.
         let cs = M::COMMAND | M::SHIFT;
         if pressed(K::new(cs, Key::P)) { self.palette = Some(Palette::new(Mode::Commands, String::new())) }
+        // Teclado para todo: pestañas, zonas (F6) y la barra de menús con Alt.
+        let n = self.docs.len();
+        if pressed(K::new(cs, Key::Tab)) || pressed(K::new(M::COMMAND, Key::PageUp)) {
+            if n > 0 { (self.active, self.zone_req) = ((self.active + n - 1) % n, Some(Zone::Editor)) }
+        }
+        if pressed(K::new(M::COMMAND, Key::Tab)) || pressed(K::new(M::COMMAND, Key::PageDown)) {
+            if n > 0 { (self.active, self.zone_req) = ((self.active + 1) % n, Some(Zone::Editor)) }
+        }
+        if pressed(K::new(M::SHIFT, Key::F6)) { self.cycle_zone(false) }
+        if pressed(K::new(M::NONE, Key::F6)) { self.cycle_zone(true) }
+        if pressed(K::new(M::COMMAND, Key::Num1)) { self.zone_req = Some(Zone::Editor) }
+        if pressed(K::new(M::COMMAND, Key::Num0)) { (self.side_open, self.zone_req) = (true, Some(Zone::Side)) }
+        self.alt_tap(ctx);
         if pressed(K::new(M::COMMAND, Key::G)) { self.palette = Some(Palette::new(Mode::Line, String::new())) }
         if pressed(K::new(M::COMMAND, Key::F)) { self.exec(Cmd::Find(false)) }
         if pressed(K::new(M::COMMAND, Key::H)) { self.exec(Cmd::Find(true)) }
@@ -1298,6 +1317,51 @@ impl App {
             self.term_open = !self.term_open;
             if self.term_open && self.procs.is_empty() { self.new_terminal() }
         }
+    }
+}
+
+/// Teclado: saltar entre zonas y abrir los menús con Alt.
+impl App {
+    /// F6 / Mayús+F6: lateral → editor → chat → terminal, saltando las cerradas.
+    fn cycle_zone(&mut self, forward: bool) {
+        let zones: Vec<Zone> = [(Zone::Side, self.side_open), (Zone::Editor, true), (Zone::Chat, self.chat.open), (Zone::Terminal, self.term_open)]
+            .into_iter()
+            .filter_map(|(z, open)| open.then_some(z))
+            .collect();
+        let at = zones.iter().position(|&z| Some(z) == self.zone.or(Some(Zone::Editor))).unwrap_or(0);
+        let n = zones.len();
+        self.zone_req = Some(zones[if forward { (at + 1) % n } else { (at + n - 1) % n }]);
+    }
+
+    /// Alt pulsada y soltada sola lleva el foco a la barra de menús, como en cualquier programa de Windows.
+    /// No cuenta si se combinó con otra tecla, con el ratón, con Ctrl (AltGr) o si la ventana perdió el foco (Alt+Tab).
+    fn alt_tap(&mut self, ctx: &egui::Context) {
+        let (alt, other, focused) = ctx.input(|i| {
+            let other = i.events.iter().any(|e| matches!(e, egui::Event::Key { .. } | egui::Event::Text(_))) || i.pointer.any_down();
+            (i.modifiers.alt && !i.modifiers.ctrl, other || i.modifiers.ctrl, i.focused)
+        });
+        self.alt_tap = match (alt && focused, self.alt_tap) {
+            (true, None) => Some(!other),
+            (true, Some(alone)) => Some(alone && !other),
+            (false, Some(true)) if focused => {
+                self.zone_req = Some(Zone::Menu);
+                None
+            }
+            (false, _) => None,
+        };
+    }
+
+    fn take_focus(&mut self, zone: Zone, r: &egui::Response) {
+        take_focus(&mut self.zone_req, &mut self.zone, zone, r);
+    }
+}
+
+/// Si se ha pedido llevar el foco a `zone`, se lo da a `r` (su primer control). Suelta, para usarla mientras otro
+/// campo de la app está prestado.
+fn take_focus(req: &mut Option<Zone>, at: &mut Option<Zone>, zone: Zone, r: &egui::Response) {
+    if *req == Some(zone) {
+        r.request_focus();
+        (*req, *at) = (None, Some(zone));
     }
 }
 
@@ -1961,8 +2025,7 @@ impl App {
                 d.conflict = true;
                 continue;
             }
-            if let Ok(raw) = fs::read_to_string(&d.path) {
-                let (text, disk) = from_disk(raw);
+            if let Ok((text, disk, _)) = disk::read(&d.path) {
                 if d.reload(&text, disk) {
                     self.toasts.add(format!("{} cambió en disco: recargado", d.name()));
                 }
@@ -2078,6 +2141,9 @@ impl App {
     fn find_replace(&mut self, all: bool) {
         let (Some(f), Some(d)) = (self.find.as_mut(), self.docs.get_mut(self.active)) else { return };
         let Ok(re) = search::pattern(&f.query, f.case, f.word, f.regex) else { return };
+        if d.readonly.is_some() {
+            return;
+        }
         // Sin expresión regular, «$1» en el reemplazo es texto, no una referencia a un grupo.
         let with = if f.regex { f.with.clone() } else { f.with.replace('$', "$$") };
         if all {
@@ -2171,7 +2237,7 @@ impl eframe::App for App {
         let bar_frame = egui::Frame::side_top_panel(ui.style()).fill(bars);
         egui::Panel::top("menu").frame(bar_frame).show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button("Archivo", |ui| {
+                let archivo = ui.menu_button("Archivo", |ui| {
                     if ui.button(format!("{}  {}", ph::FOLDER_OPEN, "Abrir carpeta…  Ctrl+Mayús+O")).clicked() { self.open_folder_dialog() }
                     if ui.button(format!("{}  {}", ph::FILE_PLUS, "Abrir archivo…  Ctrl+O")).clicked() { self.open_file_dialog() }
                     if ui.button(format!("{}  {}", ph::FILES, "Ir a archivo…  Ctrl+P")).clicked() { self.exec(Cmd::GoToFile) }
@@ -2180,6 +2246,7 @@ impl eframe::App for App {
                         self.close(self.active)
                     }
                 });
+                self.take_focus(Zone::Menu, &archivo.response);
                 ui.menu_button("Código", |ui| {
                     if ui.button(format!("{}  {}", ph::BRACKETS_CURLY, "Autocompletar  Ctrl+Espacio")).clicked() { self.request(Req::Completion) }
                     if ui.button(format!("{}  {}", ph::CROSSHAIR, "Ir a definición  F12")).clicked() { self.request(Req::Definition) }
@@ -2276,10 +2343,14 @@ impl eframe::App for App {
         // Los paneles entran y salen deslizándose (show_collapsible anima entre abierto y cerrado).
         let side = if look.explorer == Side::Right { egui::Panel::right("lateral") } else { egui::Panel::left("lateral") };
         let mut side_open = self.side_open;
-        side.resizable(true).default_size(260.0).show_collapsible(ui, &mut side_open, |ui| {
+        let side_rect = side.resizable(true).default_size(260.0).show_collapsible(ui, &mut side_open, |ui| {
             ui.horizontal(|ui| {
                 for (tab, icon, name) in [(Tab::Files, ph::FILES, "Archivos"), (Tab::Search, ph::MAGNIFYING_GLASS, "Buscar"), (Tab::Git, ph::GIT_BRANCH, "Git")] {
-                    if parts::side_tab(ui, icon, name, self.side == tab).clicked() && self.side != tab {
+                    let r = parts::side_tab(ui, icon, name, self.side == tab);
+                    if self.side == tab {
+                        self.take_focus(Zone::Side, &r);
+                    }
+                    if r.clicked() && self.side != tab {
                         self.exec(Cmd::Show(tab));
                         self.side_open = true;
                     }
@@ -2300,7 +2371,7 @@ impl eframe::App for App {
                         if fold { self.expanded.clear() }
                         egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
-                            self.tree(ui, &root, 0)
+                            self.tree(ui, &root, 0, None)
                         });
                     }
                     None => {
@@ -2320,22 +2391,30 @@ impl eframe::App for App {
             }
         });
         // Arrastrar el borde hasta cerrarlo también cuenta como cerrar.
+        let side_rect = side_rect.map(|r| r.response.rect);
         if !side_open { self.side_open = false }
 
         let chat_side = if look.chat == Side::Left { egui::Panel::left("chat") } else { egui::Panel::right("chat") };
         let mut chat_open = self.chat.open;
-        chat_side.resizable(true).default_size(380.0).show_collapsible(ui, &mut chat_open, |ui| self.chat_panel(ui));
+        let chat_rect = chat_side.resizable(true).default_size(380.0).show_collapsible(ui, &mut chat_open, |ui| self.chat_panel(ui)).map(|r| r.response.rect);
         if !chat_open { self.chat.open = false }
 
         let mut term_open = self.term_open;
-        egui::Panel::bottom("terminal").resizable(true).default_size(220.0).show_collapsible(ui, &mut term_open, |ui| {
-            let mut close = false;
+        let term = egui::Panel::bottom("terminal").resizable(true).default_size(220.0).show_collapsible(ui, &mut term_open, |ui| {
+            let mut close = None;
             parts::header(ui, ph::TERMINAL_WINDOW, "Terminal", |ui| {
-                close = parts::icon_button(ui, ph::X, "Ocultar el panel (Ctrl+J)").clicked();
+                close = Some(parts::icon_button(ui, ph::X, "Ocultar el panel (Ctrl+J)"));
             });
-            if close { self.term_open = false }
-            self.terminal_panel(ui)
+            if close.as_ref().is_some_and(|c| c.clicked()) { self.term_open = false }
+            self.terminal_panel(ui);
+            // Sin terminal en marcha no hay campo de texto: el foco va al botón del panel.
+            if let Some(c) = &close { self.take_focus(Zone::Terminal, c) }
         });
+        // Un clic en un panel también dice dónde está el teclado, para que F6 siga desde ahí.
+        let pressed_in = |r: Option<egui::Rect>| r.is_some_and(|r| ui.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| r.contains(p))));
+        if pressed_in(term.as_ref().map(|t| t.response.rect)) { self.zone = Some(Zone::Terminal) }
+        if pressed_in(side_rect) { self.zone = Some(Zone::Side) }
+        if pressed_in(chat_rect) { self.zone = Some(Zone::Chat) }
         if !term_open { self.term_open = false }
 
         let mut cursor_rect = None;
@@ -2386,8 +2465,7 @@ impl eframe::App for App {
                 });
                 if let (Some(reload), Some(d)) = (choice, self.docs.get_mut(self.active)) {
                     if reload {
-                        if let Ok(raw) = fs::read_to_string(&d.path) {
-                            let (text, disk) = from_disk(raw);
+                        if let Ok((text, disk, _)) = disk::read(&d.path) {
                             d.reload(&text, disk);
                             d.dirty = false;
                         }
@@ -2395,8 +2473,27 @@ impl eframe::App for App {
                     (d.conflict, d.mtime) = (false, mtime(&d.path));
                 }
             }
+            if let Some(d) = self.docs.get_mut(self.active).filter(|d| d.readonly.is_some()) {
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let (color, msg) = match d.readonly {
+                            Some(Warn::Binary) => (ui.visuals().error_fg_color, format!("{} ARCHIVO BINARIO, en solo lectura. Si lo editas y lo guardas, SE PUEDE CORROMPER EL ARCHIVO y dejar de funcionar.", ph::WARNING_OCTAGON)),
+                            _ => (ui.visuals().warn_fg_color, format!("{} Tiene bytes que no son UTF-8 (se ven como �). Está en solo lectura: al guardar se perderían.", ph::WARNING)),
+                        };
+                        ui.colored_label(color, msg);
+                        if ui.button("Editar igualmente").on_hover_text("Quita la solo lectura de este archivo").clicked() {
+                            d.readonly = None;
+                        }
+                    });
+                });
+            }
             if self.find.is_some() {
                 self.find_bar(ui);
+            }
+            // F6 o Ctrl+1 hacia el editor: lo recoge `view::editor` de la vista izquierda.
+            if self.zone_req == Some(Zone::Editor) {
+                ui.data_mut(|m| m.insert_temp(egui::Id::NULL.with(view::FOCUS), true));
+                (self.zone_req, self.zone) = (None, Some(Zone::Editor));
             }
             let (marks, current) = self.find.as_ref().map_or((&[][..], None), |f| (&f.hits[..], f.hits.get(f.current).copied()));
             let marks = marks.to_vec();
@@ -2503,6 +2600,8 @@ impl eframe::App for App {
             }
         }
         self.toasts.show(ctx);
+        // La petición de foco dura un frame: si su zona no se dibujó (sin archivos, panel cerrado), se olvida.
+        self.zone_req = None;
     }
 }
 
@@ -2528,15 +2627,6 @@ mod tests {
     fn finds_the_longest_markdown_block() {
         assert_eq!(longest_block("# Título\n\n| a |\n| b |\n| c |\n\ntexto\n"), 3);
         assert_eq!(longest_block(""), 0);
-    }
-
-    #[test]
-    fn line_endings_roundtrip() {
-        for raw in ["a\r\nb\r\n", "a\nb\n", "", "sin salto", "\u{feff}x\r\ny"] {
-            let (text, disk) = from_disk(raw.to_owned());
-            assert!(!text.contains('\r') && !text.starts_with('\u{feff}'));
-            assert_eq!(to_disk(&text, disk), raw);
-        }
     }
 
     #[test]
