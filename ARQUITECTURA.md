@@ -9,7 +9,7 @@ Fuera del alcance: compatibilidad con extensiones de VS Code, Remote SSH/WSL, Li
 | Tema | Elección | Por qué |
 |---|---|---|
 | Interfaz | `eframe`/`egui` | Ventana nativa con GPU, sin navegador dentro, buen soporte en Windows y rápido de iterar. |
-| Buffer | `TextEdit` de egui (hito 1); `ropey` con widget propio cuando haga falta | El `TextEdit` ya trae deshacer y selección. Se cambia cuando los archivos grandes vayan lentos. |
+| Buffer | `ropey` con editor propio (`forja-core` + `crates/app/src/view.rs`) desde el hito 10 | Solo se maquetan, colorean y dibujan las líneas visibles; varios cursores y plegado. Deshacer por instantáneas de la cuerda (clonarla es O(1) y comparte memoria). |
 | Sintaxis | `syntect` con las gramáticas de `two-face` | Unos 200 lenguajes listos (las mismas gramáticas TextMate que usan Sublime y VS Code). Se puede añadir cualquier `.sublime-syntax`. |
 | Lenguajes | LSP genérico | El soporte de lenguajes no se programa: se usan los mismos servidores que VS Code. Cualquier lenguaje con servidor LSP funciona añadiendo una línea a la configuración. |
 | Agente | Cualquier proveedor con tu API key: Anthropic con su SDK oficial y el resto (OpenAI, Gemini, Mistral, OpenRouter, Ollama…) por su API compatible con la de OpenAI | Ningún modelo viene elegido de serie. Cada clave se guarda en el Administrador de credenciales de Windows. |
@@ -22,8 +22,8 @@ Fuera del alcance: compatibilidad con extensiones de VS Code, Remote SSH/WSL, Li
 ```
 forja/
 ├─ crates/app        ejecutable: ventana, paneles, pestañas, paleta de comandos
-├─ crates/core       buffer, cursores, selecciones, deshacer (sin interfaz: se prueba solo)
-├─ crates/syntax     resaltado con syntect para ~200 lenguajes
+├─ crates/core       texto sobre ropey: dos vistas con sus cursores y pliegues, deshacer, ediciones de código (sin interfaz: se prueba solo)
+├─ crates/syntax     resaltado con syntect para ~200 lenguajes, por líneas: estado del parser cada 128 líneas
 ├─ crates/lsp        cliente LSP genérico: un servidor por lenguaje, según configuración
 ├─ crates/workspace  árbol de archivos, vigilancia, búsqueda, git, detección de proyecto
 ├─ crates/tasks      procesos con salida por líneas y tareas (flutter, gradle, cargo, npm…)
@@ -85,7 +85,8 @@ El servidor de un lenguaje solo se arranca al abrir un archivo de ese lenguaje. 
 | 7 ✅ | Paleta de comandos (Ctrl+Mayús+P), ir a archivo (Ctrl+P), búsqueda y reemplazo en el proyecto con regex (Ctrl+Mayús+F), git (cambios, diferencias, commit, push, pull, ramas; Ctrl+Mayús+G), Ajustes › Apariencia con vista previa y diseños propios, chat con varios proveedores | Pulido |
 | 8 ✅ | Editor: buscar y reemplazar en el archivo (Ctrl+F, Ctrl+H, F3), ir a línea (Ctrl+G), cierre de paréntesis y comillas, sangría al pulsar Intro y Tab con la del archivo, recarga de archivos cambiados en disco (aviso si hay cambios sin guardar). Icono propio y Ajustes › Acerca de y licencias | Editor diario |
 | 9 ✅ | Editor: paréntesis pareja, mover y duplicar líneas (Alt+↑/↓, Mayús+Alt+↓), Ctrl+D, editor dividido (Ctrl+Mayús+D). Lenguajes: documentación al pasar el ratón, renombrar (F2), referencias (Mayús+F12). Agente: modos de permisos (preguntar, aceptar ediciones, automático, planificación), esfuerzo, barra de contexto con resumir, edición por trozos, permiso con diferencias, comandos en el terminal de Forja, deshacer, «Pensando…» | Trabajo con agentes |
-| Después | Editor propio sobre ropey (varios cursores, plegado, archivos enormes), depurador (DAP), marcas de git en el margen del editor, atajos configurables | — |
+| 10 ✅ | Editor propio sobre ropey: varios cursores (Alt+clic, Ctrl+Alt+↑/↓, Ctrl+D, Esc), plegado por llaves o sangría (flecha en el margen, «⋯» para abrir), archivos enormes fluidos (solo se dibuja y colorea lo visible; colores en varios frames si se salta lejos) | Editor para archivos de 100 000 líneas |
+| Después | Depurador (DAP), marcas de git en el margen del editor, atajos configurables | — |
 
 Cada hito acaba con una medición de RAM (memoria privada, ventana maximizada con archivos abiertos):
 
@@ -97,6 +98,7 @@ Cada hito acaba con una medición de RAM (memoria privada, ventana maximizada co
 | 6 | 36 MB |
 | 7 | 39 MB (con ajustes, chat y git abiertos; exe de 19,5 MB) |
 | 9 | 41 MB (editor dividido, chat con NVIDIA NIM y servidor de Dart abiertos; exe de 21 MB) |
+| 10 | 37,5 MB con un archivo pequeño (el editor anterior, 37,7). Con uno de 100 000 líneas: 39–41 MB, se abre en menos de 1,5 s y en reposo gasta un tic de CPU cada 10 s; el anterior tardaba más de 4 s en abrirlo, gastaba 640 MB, 1,5 s de CPU cada 10 s en reposo y ~130 ms por AvPág (ahora ~35 ms, lo mismo que un frame vacío de egui en este equipo) |
 
 ## Notas
 

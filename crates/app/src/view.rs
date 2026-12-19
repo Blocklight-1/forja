@@ -419,7 +419,8 @@ pub fn editor(
         }
         if moved {
             let align = center.then_some(egui::Align::Center);
-            ui.scroll_to_rect(cursor.expand2(vec2(char_w * 2.0, 0.0)), align);
+            // Sin animación: cada tecla es un solo frame, no una decena.
+            ui.scroll_to_rect_animation(cursor.expand2(vec2(char_w * 2.0, 0.0)), align, egui::style::ScrollAnimation::none());
         }
         (cursor, hovered.filter(|_| !over_diag))
     });
