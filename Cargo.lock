@@ -1333,6 +1333,7 @@ dependencies = [
  "embed-resource",
  "forja-agent",
  "forja-config",
+ "forja-core",
  "forja-lsp",
  "forja-syntax",
  "forja-tasks",
@@ -1385,6 +1386,7 @@ name = "forja-syntax"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "forja-core",
  "syntect",
  "two-face",
 ]

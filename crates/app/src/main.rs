@@ -7,13 +7,16 @@ mod look;
 mod parts;
 mod search;
 mod seti;
+mod view;
 
 use eframe::egui;
 use forja_config::{Settings, Side};
 use parts::ph;
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use egui::text::{CCursor, CCursorRange};
-use forja_lsp::{Completion, Diagnostic, Event};
+use forja_core::{Buffer, Rope, from_lsp, lsp_pos};
+use forja_lsp::{Completion, Event};
+use view::{Opts, editor};
 use std::{
     collections::{HashMap, HashSet},
     fs, io,
@@ -77,22 +80,18 @@ fn to_disk(text: &str, crlf: bool) -> String {
 
 struct Doc {
     path: PathBuf,
-    text: String,
+    /// Texto, cursores de cada vista, pliegues y deshacer.
+    text: Buffer,
+    colors: forja_syntax::Colors,
+    /// Caracteres de la línea más larga vista, para el ancho de la barra de desplazamiento.
+    wide: usize,
     crlf: bool,
     dirty: bool,
     preview: bool,
-    /// Cursor (índice de carácter) según el último frame.
-    cursor: usize,
     /// Mover el cursor aquí y hacerlo visible en el próximo frame.
     goto: Option<usize>,
-    /// Mover el cursor aquí sin desplazar la vista (tras cerrar un paréntesis o sangrar).
-    caret: Option<usize>,
     /// Seleccionar este rango y hacerlo visible sin quitar el foco a quien lo tenga (buscar).
     reveal: Option<(usize, usize)>,
-    /// Seleccionar este rango sin desplazar la vista (mover líneas).
-    select: Option<(usize, usize)>,
-    /// Selección según el último frame: (ancla, cursor), en caracteres.
-    sel: (usize, usize),
     /// Hay cambios que el servidor LSP aún no conoce.
     changed: bool,
     /// Fecha del archivo en disco cuando se leyó o guardó, para notar cambios de fuera.
@@ -117,22 +116,52 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-fn byte_of(text: &str, ch: usize) -> usize {
-    text.char_indices().nth(ch).map_or(text.len(), |(b, _)| b)
+/// Inicio (en caracteres) de la palabra que acaba en `cursor`.
+fn word_start(r: &Rope, cursor: usize) -> usize {
+    let mut i = cursor.min(r.len_chars());
+    while i > 0 && is_word(r.char(i - 1)) {
+        i -= 1;
+    }
+    i
 }
 
-/// Inicio (en caracteres) de la palabra que acaba en `cursor`.
-fn word_start(text: &str, cursor: usize) -> usize {
-    cursor - text[..byte_of(text, cursor)].chars().rev().take_while(|&c| is_word(c)).count()
+/// Aplica ediciones LSP (formato, renombrar) a un documento abierto como un paso que se puede deshacer.
+fn apply_lsp(d: &mut Doc, edits: &[forja_lsp::Edit]) {
+    let r = &d.text.rope;
+    let changes = edits.iter().map(|e| (from_lsp(r, e.start), from_lsp(r, e.end), e.text.clone())).collect();
+    d.text.replace(0, changes);
+    (d.dirty, d.changed) = (true, true);
 }
 
 impl Doc {
+    fn new(path: PathBuf, text: &str, crlf: bool) -> Doc {
+        let mtime = mtime(&path);
+        let text = Buffer::new(text);
+        Doc { path, text, colors: Default::default(), wide: 0, crlf, dirty: false, preview: false, goto: None, reveal: None, changed: false, mtime, conflict: false }
+    }
+
+    /// Cursor principal de la vista de la izquierda.
+    fn cursor(&self) -> usize {
+        self.text.primary(0).head
+    }
+
+    /// Recarga el texto del disco si es distinto (como un paso que se puede deshacer). `true` si cambió.
+    fn reload(&mut self, text: &str, crlf: bool) -> bool {
+        self.crlf = crlf;
+        if self.text.rope == text {
+            return false;
+        }
+        self.text.set_text(0, text);
+        self.changed = true;
+        true
+    }
+
     fn name(&self) -> String {
         self.path.file_name().unwrap_or_default().to_string_lossy().into_owned()
     }
 
     fn save(&mut self) -> io::Result<()> {
-        fs::write(&self.path, to_disk(&self.text, self.crlf))?;
+        fs::write(&self.path, to_disk(&self.text.rope.to_string(), self.crlf))?;
         self.dirty = false;
         self.conflict = false;
         self.mtime = mtime(&self.path);
@@ -384,8 +413,7 @@ impl App {
         match fs::read_to_string(&path) {
             Ok(raw) => {
                 let (text, crlf) = from_disk(raw);
-                let mtime = mtime(&path);
-                self.docs.push(Doc { path, text, crlf, dirty: false, preview: false, cursor: 0, goto: None, caret: None, reveal: None, select: None, sel: (0, 0), changed: false, mtime, conflict: false });
+                self.docs.push(Doc::new(path, &text, crlf));
                 self.active = self.docs.len() - 1;
             }
             Err(e) if e.kind() == io::ErrorKind::InvalidData => {
@@ -459,8 +487,7 @@ impl App {
     fn open_at(&mut self, path: PathBuf, line: usize, col: usize) {
         self.open(path);
         if let Some(d) = self.docs.get_mut(self.active) {
-            let start = d.text.split('\n').take(line).map(|l| l.chars().count() + 1).sum::<usize>();
-            d.goto = Some(start + col);
+            d.goto = Some(line_col(&d.text.rope, line, col));
         }
     }
 
@@ -469,9 +496,7 @@ impl App {
         for d in self.docs.iter_mut().filter(|d| !d.dirty) {
             if let Ok(raw) = fs::read_to_string(&d.path) {
                 let (text, crlf) = from_disk(raw);
-                if text != d.text {
-                    (d.text, d.crlf, d.changed) = (text, crlf, true);
-                }
+                d.reload(&text, crlf);
                 d.mtime = mtime(&d.path);
             }
         }
@@ -512,9 +537,9 @@ impl App {
         for d in &mut self.docs {
             if let Some((s, lang)) = self.lsp.server(&d.path) {
                 if !s.is_open(&d.path) {
-                    s.open(&d.path, &lang, &d.text);
+                    s.open(&d.path, &lang, &d.text.rope.to_string());
                 } else if d.changed {
-                    s.change(&d.path, &d.text);
+                    s.change(&d.path, &d.text.rope.to_string());
                 }
             }
             d.changed = false;
@@ -524,7 +549,7 @@ impl App {
     fn request(&mut self, req: Req) {
         self.sync_lsp(); // el servidor tiene que ver el texto actual antes de contestar
         let Some(d) = self.docs.get(self.active) else { return };
-        let pos = forja_lsp::to_lsp(&d.text, d.cursor);
+        let pos = lsp_pos(&d.text.rope, d.cursor());
         let Some(s) = self.lsp.get(&d.path) else { return };
         match req {
             Req::Completion => s.completion(&d.path, pos),
@@ -542,8 +567,7 @@ impl App {
             edits += list.len();
             files += 1;
             if let Some(d) = self.docs.iter_mut().find(|d| d.path == path) {
-                forja_lsp::apply_edits(&mut d.text, &list);
-                (d.dirty, d.changed) = (true, true);
+                apply_lsp(d, &list);
             } else if let Ok(raw) = fs::read_to_string(&path) {
                 let (mut text, crlf) = from_disk(raw);
                 forja_lsp::apply_edits(&mut text, &list);
@@ -561,7 +585,7 @@ impl App {
             .into_iter()
             .map(|(path, (l, c))| {
                 let text = match self.docs.iter().find(|d| d.path == path) {
-                    Some(d) => d.text.clone(),
+                    Some(d) => d.text.rope.to_string(),
                     None => fs::read_to_string(&path).unwrap_or_default(),
                 };
                 let line = text.lines().nth(l as usize).unwrap_or("").to_owned();
@@ -580,20 +604,18 @@ impl App {
                 Event::Completion(path, items) => {
                     let Some(d) = self.docs.get(self.active).filter(|d| d.path == path) else { continue };
                     if !items.is_empty() {
-                        self.popup = Some(Popup { path, start: word_start(&d.text, d.cursor), items, selected: 0 });
+                        self.popup = Some(Popup { path, start: word_start(&d.text.rope, d.cursor()), items, selected: 0 });
                     }
                 }
                 Event::Definition(path, pos) => {
                     self.open(path);
                     if let Some(d) = self.docs.get_mut(self.active) {
-                        d.goto = Some(forja_lsp::locate(&d.text, &forja_lsp::line_index(&d.text), pos).1);
+                        d.goto = Some(from_lsp(&d.text.rope, pos));
                     }
                 }
                 Event::Formatting(path, edits) => {
                     if let Some(d) = self.docs.iter_mut().find(|d| d.path == path).filter(|_| !edits.is_empty()) {
-                        forja_lsp::apply_edits(&mut d.text, &edits);
-                        d.dirty = true;
-                        d.changed = true;
+                        apply_lsp(d, &edits);
                     }
                 }
                 Event::Hover(path, pos, text) => {
@@ -612,8 +634,12 @@ impl App {
     fn popup_prefix(&self) -> Option<String> {
         let p = self.popup.as_ref()?;
         let d = self.docs.get(self.active).filter(|d| d.path == p.path)?;
-        let pre = d.text.get(byte_of(&d.text, p.start)..byte_of(&d.text, d.cursor.max(p.start)))?;
-        (d.cursor >= p.start && pre.chars().all(is_word)).then(|| pre.to_owned())
+        let c = d.cursor();
+        if c < p.start || p.start > d.text.len() {
+            return None;
+        }
+        let pre = d.text.rope.slice(p.start..c).to_string();
+        pre.chars().all(is_word).then_some(pre)
     }
 
     fn visible_items(&self, prefix: &str) -> Vec<usize> {
@@ -626,11 +652,11 @@ impl App {
         let Some(p) = self.popup.take() else { return };
         let Some(d) = self.docs.get_mut(self.active) else { return };
         let insert = &p.items[item].insert;
-        let (a, b) = (byte_of(&d.text, p.start), byte_of(&d.text, d.cursor));
-        d.text.replace_range(a..b, insert);
-        d.goto = Some(p.start + insert.chars().count());
-        d.dirty = true;
-        d.changed = true;
+        let c = d.cursor().max(p.start);
+        d.text.replace(0, vec![(p.start, c, insert.clone())]);
+        let end = p.start + insert.chars().count();
+        d.text.select(0, end, end);
+        (d.dirty, d.changed) = (true, true);
     }
 
     /// Con la lista abierta, flechas/Intro/Tab/Esc son para ella y no llegan al editor.
@@ -812,7 +838,7 @@ impl App {
         // El archivo abierto va como contexto solo si se pide: cuesta tokens.
         let mut prompt = text.clone();
         if let Some(d) = self.docs.get(self.active).filter(|_| self.chat.with_file) {
-            prompt = format!("Archivo abierto: {}\n```\n{}\n```\n\n{text}", d.path.display(), d.text);
+            prompt = format!("Archivo abierto: {}\n```\n{}\n```\n\n{text}", d.path.display(), d.text.rope);
         }
         self.chat.msgs.push((Who::User, text));
         (self.chat.busy, self.chat.plan_ready, self.chat.thinking) = (true, false, 0);
@@ -891,8 +917,8 @@ impl App {
                             let msg = format!("{} tenía cambios sin guardar: no lo recargo", d.name());
                             self.chat.msgs.push((Who::Note, msg));
                         } else if let Ok(raw) = fs::read_to_string(&path) {
-                            (d.text, d.crlf) = from_disk(raw);
-                            d.changed = true;
+                            let (text, crlf) = from_disk(raw);
+                            d.reload(&text, crlf);
                             d.mtime = mtime(&path);
                         }
                     }
@@ -1111,7 +1137,7 @@ impl App {
         // Misma palabra que antes: se mantiene; otra: vuelve a empezar la espera.
         let same_word = h.path == d.path && {
             let (a, b) = (h.ch.min(ch), h.ch.max(ch));
-            d.text.chars().skip(a).take(b - a + 1).all(is_word)
+            b < d.text.len() && d.text.rope.slice(a..=b).chars().all(is_word)
         };
         if !same_word {
             *h = Hover { path: d.path.clone(), ch, since: now, asked: false, doc: None };
@@ -1122,7 +1148,7 @@ impl App {
                 return;
             }
             h.asked = true;
-            let (pos, path) = (forja_lsp::to_lsp(&d.text, ch), d.path.clone());
+            let (pos, path) = (lsp_pos(&d.text.rope, ch), d.path.clone());
             self.sync_lsp();
             if let Some(s) = self.lsp.get(&path) {
                 s.hover(&path, pos);
@@ -1148,8 +1174,8 @@ impl App {
     /// F2: abre el cuadro con el nombre actual del símbolo seleccionado para cambiarlo.
     fn start_rename(&mut self) {
         let Some(d) = self.docs.get(self.active) else { return };
-        let start = word_start(&d.text, d.cursor);
-        let word: String = d.text.chars().skip(start).take_while(|&c| is_word(c)).collect();
+        let start = word_start(&d.text.rope, d.cursor());
+        let word: String = d.text.rope.chars_at(start).take_while(|&c| is_word(c)).collect();
         if !word.is_empty() {
             self.palette = Some(Palette::new(Mode::Rename, word));
         }
@@ -1255,9 +1281,7 @@ impl App {
             Cmd::Line(usize::MAX, _) => self.palette = Some(Palette::new(Mode::Line, String::new())),
             Cmd::Line(l, c) => {
                 if let Some(d) = self.docs.get_mut(self.active) {
-                    let start = d.text.split('\n').take(l).map(|x| x.chars().count() + 1).sum::<usize>();
-                    let len = d.text.split('\n').nth(l).map_or(0, |x| x.chars().count());
-                    d.goto = Some(start.min(d.text.chars().count()) + c.min(len));
+                    d.goto = Some(line_col(&d.text.rope, l, c));
                 }
             }
             Cmd::Rename(name) => self.request(Req::Rename(name)),
@@ -1853,8 +1877,7 @@ impl App {
             }
             if let Ok(raw) = fs::read_to_string(&d.path) {
                 let (text, crlf) = from_disk(raw);
-                if text != d.text {
-                    (d.text, d.crlf, d.changed) = (text, crlf, true);
+                if d.reload(&text, crlf) {
                     self.toasts.add(format!("{} cambió en disco: recargado", d.name()));
                 }
             }
@@ -1866,7 +1889,7 @@ impl App {
     fn find_update(&mut self) {
         let (Some(f), Some(d)) = (self.find.as_mut(), self.docs.get(self.active)) else { return };
         let mut h = std::hash::DefaultHasher::new();
-        std::hash::Hash::hash(&(&d.path, &d.text, &f.query, f.case, f.word, f.regex), &mut h);
+        std::hash::Hash::hash(&(&d.path, d.text.version, &f.query, f.case, f.word, f.regex), &mut h);
         let key = std::hash::Hasher::finish(&h);
         if key == f.key {
             return;
@@ -1877,7 +1900,7 @@ impl App {
             Vec::new()
         } else {
             match search::pattern(&f.query, f.case, f.word, f.regex) {
-                Ok(re) => edit::matches(&d.text, &re),
+                Ok(re) => edit::matches(&d.text.rope.to_string(), &re),
                 Err(e) => {
                     f.error = Some(e.to_string().lines().last().unwrap_or("").to_owned());
                     Vec::new()
@@ -1893,16 +1916,15 @@ impl App {
         if f.hits.is_empty() {
             return;
         }
-        let at = d.reveal.map_or(d.cursor, |r| r.1);
+        let at = d.reveal.map_or(d.cursor(), |r| r.1);
         f.current = if forward {
             f.hits.iter().position(|h| h.0 >= at).unwrap_or(0)
         } else {
-            let before = d.reveal.map_or(d.cursor, |r| r.0);
+            let before = d.reveal.map_or(d.cursor(), |r| r.0);
             f.hits.iter().rposition(|h| h.1 < before.max(1) || h.0 < before).unwrap_or(f.hits.len() - 1)
         };
         let (a, b) = f.hits[f.current];
         d.reveal = Some((a, b));
-        d.cursor = b;
     }
 
     fn find_bar(&mut self, ui: &mut egui::Ui) {
@@ -1974,13 +1996,14 @@ impl App {
         let with = if f.regex { f.with.clone() } else { f.with.replace('$', "$$") };
         if all {
             let n = f.hits.len();
-            d.text = re.replace_all(&d.text, with.as_str()).into_owned();
+            let new = re.replace_all(&d.text.rope.to_string(), with.as_str()).into_owned();
+            d.text.set_text(0, &new);
             self.toasts.add(format!("{n} reemplazos en {}", d.name()));
         } else if let Some(&(a, b)) = f.hits.get(f.current) {
-            let (ba, bb) = (byte_of(&d.text, a), byte_of(&d.text, b));
-            let new = re.replace(&d.text[ba..bb], with.as_str()).into_owned();
-            d.text.replace_range(ba..bb, &new);
-            d.cursor = a + new.chars().count();
+            let new = re.replace(&d.text.rope.slice(a..b).to_string(), with.as_str()).into_owned();
+            d.text.replace(0, vec![(a, b, new.clone())]);
+            let end = a + new.chars().count();
+            d.text.select(0, end, end);
             d.reveal = None;
         }
         (d.dirty, d.changed) = (true, true);
@@ -2132,7 +2155,7 @@ impl eframe::App for App {
             match goto {
                 Some(Ok(pos)) => {
                     if let Some(d) = self.docs.get_mut(self.active) {
-                        d.goto = Some(forja_lsp::locate(&d.text, &forja_lsp::line_index(&d.text), pos).1);
+                        d.goto = Some(from_lsp(&d.text.rope, pos));
                     }
                 }
                 Some(Err(())) => self.exec(Cmd::Show(Tab::Git)),
@@ -2254,8 +2277,9 @@ impl eframe::App for App {
                 if let (Some(reload), Some(d)) = (choice, self.docs.get_mut(self.active)) {
                     if reload {
                         if let Ok(raw) = fs::read_to_string(&d.path) {
-                            (d.text, d.crlf) = from_disk(raw);
-                            (d.dirty, d.changed) = (false, true);
+                            let (text, crlf) = from_disk(raw);
+                            d.reload(&text, crlf);
+                            d.dirty = false;
                         }
                     }
                     (d.conflict, d.mtime) = (false, mtime(&d.path));
@@ -2279,14 +2303,14 @@ impl eframe::App for App {
                     });
                     if j == active {
                         let d = &mut self.docs[active];
-                        let out = editor(&mut c[0], d, &mut self.hl, &diags, &opts, &marks, current, 0);
-                        editor(&mut c[1], d, &mut self.hl, &[], &opts, &[], None, 1);
+                        let out = editor(&mut c[0], d, &self.hl, &diags, &opts, &marks, current, 0);
+                        editor(&mut c[1], d, &self.hl, &[], &opts, &[], None, 1);
                         out
                     } else {
                         let (a, b) = if active < j { let (x, y) = self.docs.split_at_mut(j); (&mut x[active], &mut y[0]) } else { let (x, y) = self.docs.split_at_mut(active); (&mut y[0], &mut x[j]) };
-                        let out = editor(&mut c[0], a, &mut self.hl, &diags, &opts, &marks, current, 0);
+                        let out = editor(&mut c[0], a, &self.hl, &diags, &opts, &marks, current, 0);
                         let diags_b = self.lsp.get(&b.path).map(|s| s.diagnostics(&b.path).to_vec()).unwrap_or_default();
-                        editor(&mut c[1], b, &mut self.hl, &diags_b, &opts, &[], None, 1);
+                        editor(&mut c[1], b, &self.hl, &diags_b, &opts, &[], None, 1);
                         out
                     }
                 });
@@ -2301,14 +2325,14 @@ impl eframe::App for App {
                 }
                 let out = if is_md && d.preview {
                     ui.columns(2, |c| {
-                        let out = editor(&mut c[0], d, &mut self.hl, &diags, &opts, &marks, current, 0);
+                        let out = editor(&mut c[0], d, &self.hl, &diags, &opts, &marks, current, 0);
                         egui::ScrollArea::vertical().id_salt("md").auto_shrink(false).show(&mut c[1], |ui| {
-                            egui_commonmark::CommonMarkViewer::new().show(ui, &mut self.md, &d.text);
+                            egui_commonmark::CommonMarkViewer::new().show(ui, &mut self.md, &d.text.rope.to_string());
                         });
                         out
                     })
                 } else {
-                    editor(ui, d, &mut self.hl, &diags, &opts, &marks, current, 0)
+                    editor(ui, d, &self.hl, &diags, &opts, &marks, current, 0)
                 };
                 cursor_rect = Some(out.0);
                 typed = out.1;
@@ -2321,7 +2345,8 @@ impl eframe::App for App {
         // Autocompletar al escribir: tras un punto, o al empezar una palabra.
         if typed && self.popup.is_none() {
             if let Some(d) = self.docs.get(self.active) {
-                let before = d.text[..byte_of(&d.text, d.cursor)].chars().rev().take(2).collect::<Vec<_>>();
+                let c = d.cursor();
+                let before: Vec<char> = (c.saturating_sub(2)..c).rev().map(|i| d.text.rope.char(i)).collect();
                 let trigger = match before[..] {
                     ['.', ..] => true,
                     [c] => is_word(c),
@@ -2359,8 +2384,6 @@ impl eframe::App for App {
     }
 }
 
-// shortcut: TextEdit rehace el layout entero cada frame; con archivos de varios MB irá lento.
-// Cuando duela, widget propio sobre ropey en `forja-core`.
 fn severity_color(s: u8) -> egui::Color32 {
     match s {
         1 => egui::Color32::from_rgb(230, 70, 70),
@@ -2369,193 +2392,10 @@ fn severity_color(s: u8) -> egui::Color32 {
     }
 }
 
-/// Lo que el editor toma de la apariencia.
-struct Opts {
-    theme: String,
-    /// Alto de línea en puntos.
-    line_height: f32,
-    numbers: bool,
-}
-
-/// Devuelve el rectángulo del cursor en pantalla (para la lista de autocompletado) y si se ha escrito algo.
-#[allow(clippy::too_many_arguments)]
-fn editor(
-    ui: &mut egui::Ui,
-    d: &mut Doc,
-    hl: &mut forja_syntax::Highlighter,
-    diags: &[Diagnostic],
-    opts: &Opts,
-    marks: &[(usize, usize)],
-    current: Option<(usize, usize)>,
-    pane: u8,
-) -> (egui::Rect, bool, Option<usize>) {
-    let id = ui.make_persistent_id((&d.path, pane));
-    // Atajos de líneas y Ctrl+D, antes de que el editor vea las teclas.
-    if ui.memory(|m| m.has_focus(id)) && d.text.len() < 5_000_000 {
-        use egui::{Key, KeyboardShortcut as K, Modifiers as M};
-        let pressed = |k| ui.input_mut(|i| i.consume_shortcut(&k));
-        let (a, b) = (d.sel.0.min(d.sel.1), d.sel.0.max(d.sel.1));
-        let edited = if pressed(K::new(M::SHIFT | M::ALT, Key::ArrowDown)) {
-            Some(edit::duplicate_lines(&mut d.text, a, b))
-        } else if pressed(K::new(M::ALT, Key::ArrowUp)) {
-            edit::move_lines(&mut d.text, a, b, true)
-        } else if pressed(K::new(M::ALT, Key::ArrowDown)) {
-            edit::move_lines(&mut d.text, a, b, false)
-        } else {
-            None
-        };
-        if let Some(r) = edited {
-            (d.select, d.dirty, d.changed) = (Some(r), true, true);
-        }
-        if pressed(K::new(M::COMMAND, Key::D)) {
-            d.reveal = edit::next_occurrence(&d.text, d.sel.0, d.sel.1);
-        }
-    }
-    let goto = d.goto.take();
-    let reveal = d.reveal.take();
-    // Dónde dejar el cursor (o la selección) antes de dibujar el editor.
-    let range = goto
-        .map(|c| CCursorRange::one(CCursor::new(c)))
-        .or(d.caret.take().map(|c| CCursorRange::one(CCursor::new(c))))
-        .or(reveal.or(d.select.take()).map(|(a, b)| CCursorRange::two(CCursor::new(a), CCursor::new(b))));
-    if let Some(r) = range {
-        let mut st = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-        st.cursor.set_char_range(Some(r));
-        st.store(ui.ctx(), id);
-    }
-    if goto.is_some() {
-        ui.memory_mut(|m| m.request_focus(id));
-    }
-    // Lo que se teclea en este frame, para cerrar paréntesis y sangrar (solo si el editor tiene el foco).
-    let focused = ui.memory(|m| m.has_focus(id));
-    let (typed, enter, tab) = ui.input(|i| {
-        let mut texts = i.events.iter().filter_map(|e| match e {
-            egui::Event::Text(t) => Some(t.as_str()),
-            _ => None,
-        });
-        let one = match (texts.next(), texts.next()) {
-            (Some(t), None) if t.chars().count() == 1 => t.chars().next(),
-            _ => None,
-        };
-        let plain = i.modifiers.is_none() || i.modifiers == egui::Modifiers::SHIFT;
-        (one, i.key_pressed(egui::Key::Enter) && plain, i.key_pressed(egui::Key::Tab) && i.modifiers.is_none())
-    });
-    let font = egui::TextStyle::Monospace.resolve(ui.style());
-    egui::ScrollArea::both().id_salt(&d.path).auto_shrink(false).show(ui, |ui| {
-        ui.horizontal_top(|ui| {
-            // Números de línea: mismo tipo de letra, alto de línea y margen que el TextEdit, para que cuadren.
-            if opts.numbers {
-                let lines = d.text.split('\n').count();
-                let w = lines.to_string().len();
-                let nums: String = (1..=lines).map(|i| format!("{i:>w$}\n")).collect();
-                let mut job = egui::text::LayoutJob::default();
-                let fmt = egui::TextFormat { line_height: Some(opts.line_height), ..egui::TextFormat::simple(font.clone(), ui.visuals().weak_text_color()) };
-                job.append(nums.trim_end(), 0.0, fmt);
-                egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
-                    ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend).selectable(false));
-                });
-            }
-            let path = &d.path;
-            let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
-                let job = hl.layout(path, text.as_str(), &opts.theme, font.clone(), opts.line_height);
-                ui.fonts_mut(|f| f.layout_job(job))
-            };
-            let out = egui::TextEdit::multiline(&mut d.text)
-                .id(id)
-                .code_editor()
-                .frame(egui::Frame::NONE)
-                .desired_width(f32::INFINITY)
-                .min_size(ui.available_size())
-                .layouter(&mut layouter)
-                .show(ui);
-            let changed = out.response.response.changed();
-            if changed {
-                d.dirty = true;
-                d.changed = true;
-            }
-            if let Some(r) = out.cursor_range {
-                d.cursor = r.primary.index.into();
-                d.sel = (r.secondary.index.into(), d.cursor);
-            }
-            if changed && focused {
-                let unit = edit::indent_unit(&d.text);
-                let fix = if enter {
-                    edit::after_enter(&mut d.text, d.cursor, &unit)
-                } else if tab {
-                    edit::after_tab(&mut d.text, d.cursor, &unit)
-                } else {
-                    typed.and_then(|c| edit::after_typed(&mut d.text, d.cursor, c))
-                };
-                if let Some(c) = fix {
-                    (d.caret, d.cursor) = (Some(c), c);
-                    ui.ctx().request_repaint();
-                }
-            }
-            let at = |c: usize| out.galley.pos_from_cursor(CCursor::new(c)).translate(out.galley_pos.to_vec2());
-
-            // Errores: subrayado bajo el rango y el mensaje al pasar el ratón.
-            let index = forja_lsp::line_index(&d.text);
-            let hover = ui.ctx().pointer_hover_pos().filter(|_| out.response.response.hovered());
-            let mut over_diag = false;
-            for diag in diags {
-                let a = forja_lsp::locate(&d.text, &index, diag.start).1;
-                let b = forja_lsp::locate(&d.text, &index, diag.end).1.max(a + 1);
-                let (ra, rb) = (at(a), at(b));
-                let right = if (rb.min.y - ra.min.y).abs() < 1.0 { rb.min.x } else { ra.min.x + 40.0 };
-                let span = egui::Rect::from_min_max(ra.min, egui::pos2(right.max(ra.min.x + 4.0), ra.max.y));
-                ui.painter().hline(span.x_range(), span.max.y, egui::Stroke::new(1.5, severity_color(diag.severity)));
-                if hover.is_some_and(|p| span.contains(p)) {
-                    out.response.response.clone().on_hover_text_at_pointer(&diag.message);
-                    over_diag = true;
-                }
-            }
-
-            // Coincidencias de «Buscar en el archivo»: solo las que se ven.
-            let clip = ui.clip_rect();
-            let fill = ui.visuals().hyperlink_color.gamma_multiply(0.25);
-            for &(a, b) in marks.iter() {
-                let (ra, rb) = (at(a), at(b));
-                if ra.max.y < clip.min.y || ra.min.y > clip.max.y {
-                    continue;
-                }
-                let r = egui::Rect::from_min_max(ra.min, egui::pos2(rb.min.x.max(ra.min.x + 3.0), ra.max.y));
-                let current = current == Some((a, b));
-                ui.painter().rect_filled(r, 2.0, if current { fill.gamma_multiply(2.4) } else { fill });
-                if current {
-                    ui.painter().rect_stroke(r, 2.0, egui::Stroke::new(1.0, ui.visuals().hyperlink_color), egui::StrokeKind::Outside);
-                }
-            }
-
-            // Paréntesis pareja del que está junto al cursor.
-            if focused && d.text.len() < 1_000_000 {
-                if let Some((p, q)) = edit::bracket_pair(&d.text, d.cursor) {
-                    let stroke = egui::Stroke::new(1.0, ui.visuals().weak_text_color());
-                    for i in [p, q] {
-                        let r = egui::Rect::from_min_max(at(i).min, egui::pos2(at(i + 1).min.x.max(at(i).min.x + 4.0), at(i).max.y));
-                        ui.painter().rect_stroke(r, 1.0, stroke, egui::StrokeKind::Inside);
-                    }
-                }
-            }
-
-            let cursor = at(d.cursor);
-            if goto.is_some() {
-                ui.scroll_to_rect(cursor, Some(egui::Align::Center));
-            } else if let Some((a, _)) = reveal {
-                ui.scroll_to_rect(at(a), Some(egui::Align::Center));
-            }
-            // Carácter (de una palabra) bajo el ratón, para pedir su documentación.
-            let hovered = hover.filter(|_| !over_diag).and_then(|p| {
-                let near: usize = out.galley.cursor_from_pos(p - out.galley_pos).index.into();
-                let c = if p.x < at(near).min.x { near.checked_sub(1)? } else { near };
-                let (a, b) = (at(c), at(c + 1));
-                let inside = (a.min.y - b.min.y).abs() < 1.0 && p.x >= a.min.x && p.x <= b.min.x && p.y >= a.min.y && p.y <= a.max.y;
-                (inside && d.text.chars().nth(c).is_some_and(is_word)).then_some(c)
-            });
-            (cursor, changed, hovered)
-        })
-        .inner
-    })
-    .inner
+/// Carácter de una línea y columna (desde 0), ajustadas a lo que hay.
+fn line_col(r: &Rope, line: usize, col: usize) -> usize {
+    let line = line.min(r.len_lines() - 1);
+    r.line_to_char(line) + col.min(forja_core::line_len(r, line))
 }
 
 #[cfg(test)]

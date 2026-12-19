@@ -10,6 +10,7 @@ egui-phosphor = "0.15"
 egui_commonmark = { version = "0.27.0", default-features = false, features = ["pulldown_cmark"] }
 forja-agent = { version = "0.1.0", path = "../agent" }
 forja-config = { version = "0.1.0", path = "../config" }
+forja-core = { version = "0.1.0", path = "../core" }
 forja-lsp = { version = "0.1.0", path = "../lsp" }
 forja-syntax = { path = "../syntax" }
 forja-tasks = { version = "0.1.0", path = "../tasks" }

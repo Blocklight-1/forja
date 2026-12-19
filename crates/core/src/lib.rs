@@ -333,10 +333,23 @@ impl Buffer {
         Some(std::mem::replace(&mut self.changed, usize::MAX)).filter(|&l| l != usize::MAX)
     }
 
-    /// Cambia todo el texto (recarga, formato, reemplazar todo) como un paso que se puede deshacer.
+    /// Cambia todo el texto (recarga, reemplazar todo) como un paso que se puede deshacer. Solo toca el tramo
+    /// que difiere, para que los cursores de antes y después de él no se muevan.
     pub fn set_text(&mut self, v: usize, text: &str) {
+        let new: Vec<char> = text.chars().collect();
         let len = self.len();
-        self.replace(v, vec![(0, len, text.to_owned())]);
+        let pre = self.rope.chars().zip(&new).take_while(|(a, b)| a == *b).count();
+        let max_suf = (len - pre).min(new.len() - pre);
+        let mut suf = 0;
+        let mut it = self.rope.chars_at(len);
+        while suf < max_suf && it.prev() == Some(new[new.len() - 1 - suf]) {
+            suf += 1;
+        }
+        if pre == len && pre == new.len() {
+            return;
+        }
+        let middle: String = new[pre..new.len() - suf].iter().collect();
+        self.replace(v, vec![(pre, len - suf, middle)]);
     }
 
     /// Cambia varios rangos a la vez (ediciones de LSP, reemplazos) en un solo paso de deshacer. Los cursores se
@@ -1131,5 +1144,10 @@ mod tests {
         assert_eq!(b.primary(0).head, 5);
         b.undo(0);
         assert_eq!(b.rope.to_string(), "a b c");
+        let mut b = buf("uno\ndos\ntres", &[1, 10]);
+        b.set_text(0, "uno\nDOS!\ntres");
+        assert_eq!(heads(&b), [1, 11], "los cursores fuera del cambio se quedan en su sitio");
+        b.set_text(0, "uno\nDOS!\ntres");
+        assert_eq!(b.version, 1, "sin cambios no hay paso de deshacer");
     }
 }

@@ -1,0 +1,445 @@
+//! Editor de código propio sobre `forja-core`: maqueta, colorea y dibuja solo las líneas que se ven.
+
+use crate::{Doc, parts::ph, severity_color};
+use eframe::egui::{
+    self, Align2, Color32, Event, FontId, Galley, ImeEvent, Key, Modifiers, Pos2, Rect, Sense, Stroke, TextFormat,
+    pos2,
+    text::{CCursor, LayoutJob},
+    vec2,
+};
+use forja_core::{Buffer, bracket_pair, can_fold, from_lsp, is_word, line_len};
+use forja_lsp::Diagnostic;
+use std::sync::Arc;
+
+/// Lo que el editor toma de la apariencia.
+pub struct Opts {
+    pub theme: String,
+    /// Alto de línea en puntos.
+    pub line_height: f32,
+    pub numbers: bool,
+}
+
+/// Línea del documento que se ve en la fila `row`, saltando las plegadas (`hidden`, ordenadas).
+fn line_of_row(hidden: &[(usize, usize)], row: usize) -> usize {
+    let mut l = row;
+    for &(a, b) in hidden {
+        if a > l {
+            break;
+        }
+        l += b - a + 1;
+    }
+    l
+}
+
+/// Fila en pantalla de una línea; si está oculta, la de su línea plegada.
+fn row_of_line(hidden: &[(usize, usize)], line: usize) -> usize {
+    let mut r = line;
+    for &(a, b) in hidden {
+        if b < line {
+            r -= b - a + 1;
+        } else {
+            if a <= line {
+                r -= line - a + 1;
+            }
+            break;
+        }
+    }
+    r
+}
+
+/// Una línea con sus colores (si ya están), sin el salto. egui guarda en caché el resultado por contenido.
+fn galley(ui: &egui::Ui, d: &Doc, line: usize, font: &FontId, plain: Color32, lh: f32) -> Arc<Galley> {
+    let r = &d.text.rope;
+    let a = r.line_to_char(line);
+    let text = r.slice(a..a + line_len(r, line)).to_string();
+    let fmt = |color: Color32, italics: bool, underline: bool| TextFormat {
+        line_height: Some(lh),
+        italics,
+        underline: if underline { Stroke::new(1.0, color) } else { Stroke::NONE },
+        ..TextFormat::simple(font.clone(), color)
+    };
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = f32::INFINITY;
+    let mut b = 0;
+    for s in d.colors.line(line).unwrap_or_default() {
+        let e = (b + s.len as usize).min(text.len());
+        if !text.is_char_boundary(e) {
+            break; // colores de otra versión del texto: el resto va sin colores hasta el próximo frame
+        }
+        if e > b {
+            job.append(&text[b..e], 0.0, fmt(s.color, s.italic, s.underline));
+        }
+        b = e;
+    }
+    if b < text.len() || text.is_empty() {
+        job.append(&text[b..], 0.0, fmt(plain, false, false));
+    }
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
+/// Teclas del editor. `true` si cambió el texto o algún cursor.
+fn key_press(b: &mut Buffer, v: usize, key: Key, m: Modifiers, page: isize) -> bool {
+    let (ctrl, shift, alt) = (m.command, m.shift, m.alt);
+    match key {
+        Key::ArrowLeft => b.left(v, shift, ctrl),
+        Key::ArrowRight => b.right(v, shift, ctrl),
+        Key::ArrowUp | Key::ArrowDown => {
+            let down = key == Key::ArrowDown;
+            if ctrl && alt {
+                b.add_cursor_vertical(v, down);
+            } else if alt && shift && down {
+                b.duplicate_lines(v);
+            } else if alt && !shift {
+                b.move_lines(v, !down);
+            } else if ctrl || alt {
+                return false;
+            } else {
+                b.vertical(v, shift, if down { 1 } else { -1 });
+            }
+        }
+        Key::PageUp => b.vertical(v, shift, -page),
+        Key::PageDown => b.vertical(v, shift, page),
+        Key::Home if ctrl => b.edge(v, shift, false),
+        Key::End if ctrl => b.edge(v, shift, true),
+        Key::Home => b.home(v, shift),
+        Key::End => b.end(v, shift),
+        Key::Backspace => b.backspace(v, ctrl),
+        Key::Delete => b.delete(v, ctrl),
+        Key::Enter if !ctrl && !alt => b.enter(v),
+        Key::Tab if shift && !ctrl => b.indent(v, true),
+        Key::Tab if !ctrl && !alt => b.tab(v),
+        Key::Escape => return b.single(v),
+        Key::A if ctrl && !alt => b.select_all(v),
+        Key::Z if ctrl && shift => return b.redo(v),
+        Key::Z if ctrl && !alt => return b.undo(v),
+        Key::Y if ctrl && !alt => return b.redo(v),
+        Key::D if ctrl && !shift && !alt => return b.add_next(v).is_some(),
+        _ => return false,
+    }
+    true
+}
+
+/// Un evento con el editor enfocado. `true` si cambió el texto o algún cursor.
+fn handle(ui: &egui::Ui, b: &mut Buffer, v: usize, e: &Event, page: isize, preedit: &mut Option<String>) -> bool {
+    match e {
+        Event::Text(t) if t != "\n" && t != "\r" => b.type_text(v, t),
+        Event::Paste(t) => b.paste(v, &t.replace("\r\n", "\n")),
+        Event::Copy | Event::Cut => {
+            let s = b.selected_text(v);
+            if s.is_empty() {
+                return false;
+            }
+            ui.ctx().copy_text(s);
+            if matches!(e, Event::Cut) {
+                b.paste(v, "");
+            }
+        }
+        // La composición del IME (tildes con teclados asiáticos o el de Windows) se dibuja encima del cursor y
+        // solo entra en el texto al confirmarla, así no ensucia el deshacer.
+        Event::Ime(ImeEvent::Preedit { text, .. }) => *preedit = Some(text.clone()).filter(|t| !t.is_empty()),
+        Event::Ime(ImeEvent::Commit(t)) => {
+            *preedit = None;
+            if t.is_empty() || t == "\n" || t == "\r" {
+                return false;
+            }
+            b.type_text(v, t);
+        }
+        Event::Key { key, pressed: true, modifiers, .. } => return key_press(b, v, *key, *modifiers, page),
+        _ => return false,
+    }
+    true
+}
+
+/// Dibuja y edita una vista (`pane` 0 o 1) del documento. Devuelve el rectángulo del cursor en pantalla
+/// (para la lista de autocompletado), si se cambió el texto y el carácter de una palabra bajo el ratón.
+#[allow(clippy::too_many_arguments)]
+pub fn editor(
+    ui: &mut egui::Ui,
+    d: &mut Doc,
+    hl: &forja_syntax::Highlighter,
+    diags: &[Diagnostic],
+    opts: &Opts,
+    marks: &[(usize, usize)],
+    current: Option<(usize, usize)>,
+    pane: u8,
+) -> (Rect, bool, Option<usize>) {
+    let v = pane as usize;
+    let id = ui.make_persistent_id((&d.path, pane));
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let lh = opts.line_height;
+    let char_w = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
+    let version = d.text.version;
+
+    let goto = d.goto.take();
+    let reveal = d.reveal.take();
+    if let Some(c) = goto {
+        d.text.select(v, c, c);
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+    if let Some((a, b)) = reveal {
+        d.text.select(v, a, b);
+    }
+    let center = goto.is_some() || reveal.is_some();
+    let mut moved = center;
+    let focused = ui.memory(|m| m.has_focus(id));
+    let mut preedit: Option<String> = ui.data(|m| m.get_temp(id)).flatten();
+    if focused {
+        let filter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
+        ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
+        let page = ((ui.available_height() / lh) as isize - 2).max(1);
+        for e in ui.input(|i| i.filtered_events(&filter)) {
+            moved |= handle(ui, &mut d.text, v, &e, page, &mut preedit);
+        }
+    }
+    if moved {
+        d.text.unfold_cursors(v);
+    }
+    let typed = d.text.version != version;
+    if typed {
+        (d.dirty, d.changed) = (true, true);
+    }
+    if let Some(l) = d.text.take_changed() {
+        d.colors.invalidate(l);
+    }
+
+    let total = d.text.rope.len_lines();
+    let hidden = d.text.hidden(v).to_vec();
+    let rows = total - hidden.iter().map(|(a, b)| b - a + 1).sum::<usize>();
+    if d.wide == 0 {
+        d.wide = d.text.rope.lines().map(|l| l.len_chars()).max().unwrap_or(0) + 1;
+    }
+    let num_w = if opts.numbers { (total.to_string().len().max(3) + 1) as f32 * char_w } else { 0.0 };
+    let fold_w = char_w * 2.0;
+    let gutter = num_w + fold_w + char_w * 0.5;
+    let fg = hl.foreground(&opts.theme);
+
+    let out = egui::ScrollArea::both().id_salt((&d.path, pane)).auto_shrink(false).show_viewport(ui, |ui, viewport| {
+        let avail = ui.available_size();
+        let size = vec2((gutter + (d.wide as f32 + 4.0) * char_w).max(avail.x), ((rows + 3) as f32 * lh).max(avail.y));
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let resp = ui.interact(rect, id, Sense::click_and_drag());
+        let origin = rect.min;
+        let text_x = origin.x + gutter;
+        let row_at = |y: f32| (((y - origin.y) / lh).floor().max(0.0) as usize).min(rows - 1);
+        let char_at = |ui: &egui::Ui, d: &Doc, p: Pos2| {
+            let line = line_of_row(&hidden, row_at(p.y));
+            let g = galley(ui, d, line, &font, fg, lh);
+            let col: usize = g.cursor_from_pos(vec2(p.x - text_x, lh * 0.5)).index.into();
+            d.text.rope.line_to_char(line) + col.min(line_len(&d.text.rope, line))
+        };
+
+        // Ratón: clic (Mayús extiende, Alt añade un cursor), arrastre, doble y triple clic, flechas de plegado.
+        if let Some(p) = ui.ctx().pointer_interact_pos().filter(|_| resp.hovered() || resp.dragged()) {
+            let in_gutter = p.x < text_x;
+            if resp.hovered() && !in_gutter {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+            }
+            // Los modificadores del propio clic: si Alt o Mayús se sueltan en el mismo frame, `i.modifiers` ya no los tiene.
+            let (pressed, m, from_gutter) = ui.input(|i| {
+                let m = i.events.iter().find_map(|e| match e {
+                    Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, modifiers, .. } => Some(*modifiers),
+                    _ => None,
+                });
+                (i.pointer.primary_pressed(), m.unwrap_or(i.modifiers), i.pointer.press_origin().is_some_and(|o| o.x < text_x))
+            });
+            if pressed && resp.hovered() {
+                ui.memory_mut(|mem| {
+                    mem.request_focus(id);
+                    mem.interrupt_ime();
+                });
+                let line = line_of_row(&hidden, row_at(p.y));
+                let folded = hidden.iter().any(|h| h.0 == line + 1);
+                if in_gutter && p.x >= origin.x + num_w {
+                    if folded || can_fold(&d.text.rope, line) {
+                        d.text.toggle_fold(v, line);
+                        ui.ctx().request_repaint();
+                    }
+                } else if in_gutter {
+                    d.text.select_line(v, d.text.rope.line_to_char(line));
+                } else if folded && p.x > text_x + galley(ui, d, line, &font, fg, lh).size().x + char_w * 0.5 {
+                    d.text.toggle_fold(v, line); // clic en «⋯»
+                    ui.ctx().request_repaint();
+                } else {
+                    let c = char_at(ui, d, p);
+                    d.text.click(v, c, m.shift, m.alt);
+                }
+            } else if resp.dragged_by(egui::PointerButton::Primary) && !from_gutter {
+                let c = char_at(ui, d, p);
+                d.text.drag(v, c);
+                moved = true;
+            }
+            if !in_gutter && !m.alt {
+                if resp.triple_clicked() {
+                    let c = char_at(ui, d, p);
+                    d.text.select_line(v, c);
+                } else if resp.double_clicked() {
+                    let c = char_at(ui, d, p);
+                    d.text.select_word(v, c);
+                }
+            }
+        }
+
+        let first_row = ((viewport.min.y / lh).floor().max(0.0) as usize).min(rows - 1);
+        let last_row = ((viewport.max.y / lh).ceil() as usize).min(rows - 1);
+        let (first_line, last_line) = (line_of_row(&hidden, first_row), line_of_row(&hidden, last_row));
+        if !hl.prepare(&mut d.colors, &d.text.rope, &d.path, &opts.theme, first_line, last_line) {
+            ui.ctx().request_repaint(); // faltan colores: siguen en el próximo frame
+        }
+
+        let vis = ui.visuals().clone();
+        let painter = ui.painter();
+        let (weak, strong) = (vis.weak_text_color(), vis.text_color());
+        let sels = d.text.views[v].sels.clone();
+        let primary = d.text.primary(v);
+        let rope = &d.text.rope;
+        let cur_line = rope.char_to_line(primary.head);
+        let pair = if focused && sels.len() == 1 { bracket_pair(rope, primary.head) } else { None };
+        let diag_spans: Vec<(usize, usize, &Diagnostic)> = diags
+            .iter()
+            .map(|g| {
+                let a = from_lsp(rope, g.start);
+                (a, from_lsp(rope, g.end).max(a + 1), g)
+            })
+            .collect();
+        let hover = ui.ctx().pointer_hover_pos().filter(|_| resp.hovered());
+        let gutter_hover = hover.is_some_and(|p| p.x < text_x);
+        let mark_fill = vis.hyperlink_color.gamma_multiply(0.25);
+        let mut over_diag = false;
+        let mut hovered = None;
+        let mut wide = d.wide;
+
+        for row in first_row..=last_row {
+            let line = line_of_row(&hidden, row);
+            let y = origin.y + row as f32 * lh;
+            let ls = rope.line_to_char(line);
+            let n = line_len(rope, line);
+            let le = ls + n;
+            wide = wide.max(n + 1);
+            let g = galley(ui, d, line, &font, fg, lh);
+            let x_of = |col: usize| text_x + g.pos_from_cursor(CCursor::new(col)).min.x;
+            let span = |a: usize, b: usize, min: f32| {
+                let x0 = x_of(a.max(ls) - ls);
+                Rect::from_min_max(pos2(x0, y), pos2(x_of(b.min(le) - ls).max(x0 + min), y + lh))
+            };
+
+            for s in sels.iter().filter(|s| !s.is_empty() && s.start() <= le && s.end() > ls) {
+                let mut r = span(s.start(), s.end(), 0.0);
+                if s.end() > le {
+                    r.max.x += char_w * 0.5; // el salto de línea también va seleccionado
+                }
+                painter.rect_filled(r, 0.0, vis.selection.bg_fill);
+            }
+            // Coincidencias de «Buscar en el archivo» (ordenadas): solo las de esta línea.
+            let i0 = marks.partition_point(|m| m.1 < ls);
+            for &(a, b) in marks[i0..].iter().take_while(|m| m.0 <= le) {
+                let r = span(a, b, 3.0);
+                let is_current = current == Some((a, b));
+                painter.rect_filled(r, 2.0, if is_current { mark_fill.gamma_multiply(2.4) } else { mark_fill });
+                if is_current {
+                    painter.rect_stroke(r, 2.0, Stroke::new(1.0, vis.hyperlink_color), egui::StrokeKind::Outside);
+                }
+            }
+            for p in pair.into_iter().flat_map(|(p, q)| [p, q]).filter(|p| (ls..le).contains(p)) {
+                painter.rect_stroke(span(p, p + 1, 4.0), 1.0, Stroke::new(1.0, weak), egui::StrokeKind::Inside);
+            }
+            painter.galley(pos2(text_x, y), g.clone(), fg);
+
+            // Errores: subrayado y el mensaje al pasar el ratón.
+            for (a, b, diag) in diag_spans.iter().filter(|(a, b, _)| *a <= le && *b > ls) {
+                let r = span(*a, *b, 4.0);
+                painter.hline(r.x_range(), y + lh - 1.5, Stroke::new(1.5, severity_color(diag.severity)));
+                if hover.is_some_and(|p| r.contains(p)) {
+                    resp.clone().on_hover_text_at_pointer(&diag.message);
+                    over_diag = true;
+                }
+            }
+
+            let folded = hidden.iter().any(|h| h.0 == line + 1);
+            if folded {
+                let x = text_x + g.size().x + char_w * 0.6;
+                let pill = Rect::from_min_size(pos2(x, y + lh * 0.18), vec2(char_w * 2.6, lh * 0.64));
+                painter.rect_filled(pill, lh * 0.32, vis.selection.bg_fill);
+                painter.text(pill.center(), Align2::CENTER_CENTER, "⋯", font.clone(), strong);
+            }
+            if focused {
+                for s in sels.iter().filter(|s| (ls..=le).contains(&s.head)) {
+                    let w = if *s == primary { vis.text_cursor.stroke.width } else { vis.text_cursor.stroke.width * 0.75 };
+                    painter.rect_filled(Rect::from_min_size(pos2(x_of(s.head - ls), y), vec2(w, lh)), 0.0, vis.text_cursor.stroke.color);
+                }
+            }
+
+            // Margen: número (el de la línea del cursor más claro) y flecha de plegado.
+            if opts.numbers {
+                let num = line + 1;
+                let color = if line == cur_line { strong } else { weak };
+                let job = LayoutJob::simple_singleline(num.to_string(), font.clone(), color);
+                let ng = ui.fonts_mut(|f| f.layout_job(job));
+                painter.galley(pos2(origin.x + num_w - char_w * 0.5 - ng.size().x, y + (lh - ng.size().y) * 0.5), ng, color);
+            }
+            if folded || gutter_hover && can_fold(rope, line) {
+                let icon = if folded { ph::CARET_RIGHT } else { ph::CARET_DOWN };
+                let c = pos2(origin.x + num_w + fold_w * 0.5, y + lh * 0.5);
+                painter.text(c, Align2::CENTER_CENTER, icon, FontId::proportional(font.size * 0.9), if folded { strong } else { weak });
+            }
+
+            // Carácter de una palabra bajo el ratón, para pedir su documentación.
+            if let Some(p) = hover.filter(|p| p.x >= text_x && p.y >= y && p.y < y + lh) {
+                let near: usize = g.cursor_from_pos(vec2(p.x - text_x, lh * 0.5)).index.into();
+                let c = if p.x < x_of(near) { near.checked_sub(1) } else { Some(near) };
+                if let Some(c) = c.filter(|&c| c < n && x_of(c) <= p.x && p.x <= x_of(c + 1)) {
+                    hovered = is_word(rope.char(ls + c)).then_some(ls + c);
+                }
+            }
+        }
+        d.wide = wide;
+
+        // Rectángulo del cursor principal, aunque esté fuera de la vista.
+        let row = row_of_line(&hidden, cur_line);
+        let g = galley(ui, d, cur_line, &font, fg, lh);
+        let x = text_x + g.pos_from_cursor(CCursor::new(primary.head - d.text.rope.line_to_char(cur_line))).min.x;
+        let cursor = Rect::from_min_size(pos2(x, origin.y + row as f32 * lh), vec2(2.0, lh));
+        if focused {
+            if let Some(t) = &preedit {
+                let job = LayoutJob::simple_singleline(t.clone(), font.clone(), strong);
+                let pg = ui.fonts_mut(|f| f.layout_job(job));
+                let r = Rect::from_min_size(cursor.min, vec2(pg.size().x, lh));
+                ui.painter().rect_filled(r, 0.0, vis.extreme_bg_color);
+                ui.painter().galley(pos2(r.min.x, r.min.y + (lh - pg.size().y) * 0.5), pg, strong);
+                ui.painter().hline(r.x_range(), r.max.y - 1.0, Stroke::new(1.0, strong));
+            }
+            let to_global = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+            ui.output_mut(|o| {
+                o.ime = Some(egui::output::IMEOutput {
+                    purpose: egui::IMEPurpose::Normal,
+                    rect: to_global * ui.clip_rect(),
+                    cursor_rect: to_global * cursor,
+                    should_interrupt_composition: false,
+                })
+            });
+        }
+        if moved {
+            let align = center.then_some(egui::Align::Center);
+            ui.scroll_to_rect(cursor.expand2(vec2(char_w * 2.0, 0.0)), align);
+        }
+        (cursor, hovered.filter(|_| !over_diag))
+    });
+    ui.data_mut(|m| m.insert_temp(id, preedit));
+    let (cursor, hovered) = out.inner;
+    (cursor, typed, hovered)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_skip_folded_lines() {
+        let hidden = [(2, 4), (8, 8)];
+        let lines: Vec<usize> = (0..6).map(|r| line_of_row(&hidden, r)).collect();
+        assert_eq!(lines, [0, 1, 5, 6, 7, 9]);
+        for (r, &l) in lines.iter().enumerate() {
+            assert_eq!(row_of_line(&hidden, l), r);
+        }
+        assert_eq!(row_of_line(&hidden, 3), 1, "una línea oculta cae en su línea plegada");
+    }
+}
