@@ -2,7 +2,7 @@
 
 Objetivo: sustituir a VS Code en el uso real de este PC (cualquier lenguaje de programación, Markdown y chat con agente) gastando entre 150 y 300 MB de RAM en lugar de ~1 GB. El nombre es provisional.
 
-Fuera del alcance: compatibilidad con extensiones de VS Code, Remote SSH/WSL, Live Share y notebooks.
+Fuera del alcance: Remote SSH/WSL, Live Share y notebooks. Las extensiones sí entran (decidido el 20-12-2026); cómo serán está por decidir en entrevista.
 
 ## Decisiones
 
@@ -120,7 +120,9 @@ Orden de trabajo, por uso diario:
    - Al abrir una carpeta en la que aún no confías, se bloquean los **comandos y escrituras del agente** y las **tareas del proyecto** (npm, gradlew, cargo…) hasta que digas que confías.
    - Los servidores de lenguaje y la terminal no se bloquean.
 
-Descartado: menús dentro de la barra de título (ventana sin marco); extensiones y desarrollo remoto (fuera del alcance desde el principio).
+6. **Extensiones**: sí se quieren. Antes de diseñarlas, entrevista: compatibles con las de VS Code o un sistema propio, en qué lenguaje se escriben, qué pueden tocar y cómo se instalan.
+
+Descartado: menús dentro de la barra de título (ventana sin marco); desarrollo remoto.
 
 Cada hito acaba con una medición de RAM (memoria privada, ventana maximizada con archivos abiertos):
 
