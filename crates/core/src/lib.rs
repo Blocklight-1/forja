@@ -773,10 +773,8 @@ impl Buffer {
             return Some((a, b));
         }
         let needle = self.rope.slice(p.start()..p.end()).to_string();
-        // shortcut: copia el texto entero para buscar; en archivos de varios MB cada Ctrl+D tarda unos ms.
-        let hay = self.rope.to_string();
         let from = self.rope.char_to_byte(p.end());
-        let hit = hay[from..].find(&needle).map(|i| from + i).or_else(|| hay.find(&needle))?;
+        let hit = find_from(&self.rope, &needle, from).or_else(|| find_from(&self.rope, &needle, 0))?;
         let a = self.rope.byte_to_char(hit);
         let b = a + (p.end() - p.start());
         if self.views[v].sels.iter().any(|s| s.start() == a) {
@@ -955,6 +953,28 @@ impl Buffer {
     }
 }
 
+/// Byte de la primera aparición de `needle` desde el byte `from`, recorriendo los trozos de la cuerda sin
+/// copiar el texto entero.
+pub fn find_from(r: &Rope, needle: &str, from: usize) -> Option<usize> {
+    let (chunks, chunk_start, _, _) = r.chunks_at_byte(from);
+    let mut buf = String::new();
+    let mut base = from;
+    for (i, chunk) in chunks.enumerate() {
+        buf.push_str(if i == 0 { &chunk[from - chunk_start..] } else { chunk });
+        if let Some(at) = buf.find(needle) {
+            return Some(base + at);
+        }
+        // Se guarda solo la cola que aún puede empezar una aparición partida entre dos trozos.
+        let mut cut = buf.len().saturating_sub(needle.len().saturating_sub(1));
+        while !buf.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        buf.drain(..cut);
+        base += cut;
+    }
+    None
+}
+
 /// Línea a la que se llega dando `n` pasos (negativo = arriba) desde `line` sin pisar líneas ocultas.
 /// `None` si se sale del documento.
 pub fn step_lines(hidden: &[(usize, usize)], line: usize, n: isize, total: usize) -> Option<usize> {
@@ -1074,6 +1094,18 @@ mod tests {
         b.add_cursor_vertical(0, true);
         b.add_cursor_vertical(0, true);
         assert_eq!(heads(&b), [2, 5, 8], "conserva la columna al pasar por una línea corta");
+    }
+
+    #[test]
+    fn finds_across_chunks() {
+        let text = "ñ".repeat(3000) + "aguja" + &"x".repeat(3000) + "aguja";
+        let r = Rope::from_str(&text);
+        assert!(r.chunks().count() > 2, "la prueba necesita varios trozos");
+        let first = text.find("aguja").unwrap();
+        assert_eq!(find_from(&r, "aguja", 0), Some(first));
+        assert_eq!(find_from(&r, "aguja", first + 1), Some(text.rfind("aguja").unwrap()));
+        assert_eq!(find_from(&r, "ñx", 0), None);
+        assert_eq!(find_from(&r, "ññag", 10), Some(first - 4));
     }
 
     #[test]

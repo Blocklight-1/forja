@@ -417,6 +417,32 @@ pub fn editor(
                 })
             });
         }
+        // Lector de pantalla: las filas visibles con el cursor y la selección principal. Sin lector activo, egui no
+        // crea nodos y esto no hace nada.
+        // shortcut: solo lo que se ve, como la «página» accesible de VS Code; leer el archivo entero de golpe no se puede.
+        if ui.ctx().accesskit_node_builder(id, |b| b.set_role(egui::Role::MultilineTextInput)).is_some() {
+            let r = &d.text.rope;
+            let (mut text, mut starts, mut n) = (String::new(), Vec::new(), 0);
+            for row in first_row..=last_row {
+                let line = line_of_row(&hidden, row);
+                let a = r.line_to_char(line);
+                starts.push((line, n));
+                text.extend(r.slice(a..a + line_len(r, line)).chars());
+                text.push('\n');
+                n += line_len(r, line) + 1;
+            }
+            let at = |p: usize| {
+                let l = r.char_to_line(p);
+                starts.iter().find(|s| s.0 == l).map(|s| CCursor::new(s.1 + p - r.line_to_char(l)))
+            };
+            let range = at(primary.anchor).zip(at(primary.head)).map(|(a, h)| egui::text::CCursorRange::two(a, h));
+            resp.widget_info(|| egui::WidgetInfo::text_edit(true, &text, &text, ""));
+            let mut job = LayoutJob::single_section(text, TextFormat { line_height: Some(lh), ..TextFormat::simple(font.clone(), fg) });
+            job.wrap.max_width = f32::INFINITY;
+            let g = ui.fonts_mut(|f| f.layout_job(job));
+            let at_top = egui::emath::TSTransform::from_translation(vec2(text_x, origin.y + first_row as f32 * lh));
+            egui::text_selection::accesskit_text::update_accesskit_for_text_widget(ui.ctx(), id, range, at_top, &g);
+        }
         if moved {
             let align = center.then_some(egui::Align::Center);
             // Sin animación: cada tecla es un solo frame, no una decena.

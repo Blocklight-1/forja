@@ -68,14 +68,27 @@ fn main() -> eframe::Result {
     )
 }
 
-/// El editor trabaja con `\n`; el archivo vuelve a disco con los saltos que tenía.
-// shortcut: un archivo con saltos mezclados se guarda todo en CRLF; detectar por línea si molesta.
-fn from_disk(raw: String) -> (String, bool) {
-    if raw.contains("\r\n") { (raw.replace("\r\n", "\n"), true) } else { (raw, false) }
+/// Cómo estaba el archivo en disco, para guardarlo igual.
+#[derive(Clone, Copy, Default)]
+struct Disk {
+    crlf: bool,
+    /// Empezaba con la marca de orden de bytes de UTF-8. El editor y el servidor LSP la ven fuera del texto
+    /// (si no, el servidor de Dart cuenta las columnas sin ella y las ediciones caen un carácter antes).
+    bom: bool,
 }
 
-fn to_disk(text: &str, crlf: bool) -> String {
-    if crlf { text.replace('\n', "\r\n") } else { text.to_owned() }
+/// El editor trabaja con `\n` y sin BOM; el archivo vuelve a disco con los saltos y la marca que tenía.
+// shortcut: un archivo con saltos mezclados se guarda todo en CRLF; detectar por línea si molesta.
+fn from_disk(raw: String) -> (String, Disk) {
+    let bom = raw.starts_with('\u{feff}');
+    let raw = if bom { raw['\u{feff}'.len_utf8()..].to_owned() } else { raw };
+    let crlf = raw.contains("\r\n");
+    (if crlf { raw.replace("\r\n", "\n") } else { raw }, Disk { crlf, bom })
+}
+
+fn to_disk(text: &str, disk: Disk) -> String {
+    let text = if disk.crlf { text.replace('\n', "\r\n") } else { text.to_owned() };
+    if disk.bom { format!("\u{feff}{text}") } else { text }
 }
 
 struct Doc {
@@ -85,7 +98,7 @@ struct Doc {
     colors: forja_syntax::Colors,
     /// Caracteres de la línea más larga vista, para el ancho de la barra de desplazamiento.
     wide: usize,
-    crlf: bool,
+    disk: Disk,
     dirty: bool,
     preview: bool,
     /// Mover el cursor aquí y hacerlo visible en el próximo frame.
@@ -134,10 +147,10 @@ fn apply_lsp(d: &mut Doc, edits: &[forja_lsp::Edit]) {
 }
 
 impl Doc {
-    fn new(path: PathBuf, text: &str, crlf: bool) -> Doc {
+    fn new(path: PathBuf, text: &str, disk: Disk) -> Doc {
         let mtime = mtime(&path);
         let text = Buffer::new(text);
-        Doc { path, text, colors: Default::default(), wide: 0, crlf, dirty: false, preview: false, goto: None, reveal: None, changed: false, mtime, conflict: false }
+        Doc { path, text, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal: None, changed: false, mtime, conflict: false }
     }
 
     /// Cursor principal de la vista de la izquierda.
@@ -146,8 +159,8 @@ impl Doc {
     }
 
     /// Recarga el texto del disco si es distinto (como un paso que se puede deshacer). `true` si cambió.
-    fn reload(&mut self, text: &str, crlf: bool) -> bool {
-        self.crlf = crlf;
+    fn reload(&mut self, text: &str, disk: Disk) -> bool {
+        self.disk = disk;
         if self.text.rope == text {
             return false;
         }
@@ -161,7 +174,7 @@ impl Doc {
     }
 
     fn save(&mut self) -> io::Result<()> {
-        fs::write(&self.path, to_disk(&self.text.rope.to_string(), self.crlf))?;
+        fs::write(&self.path, to_disk(&self.text.rope.to_string(), self.disk))?;
         self.dirty = false;
         self.conflict = false;
         self.mtime = mtime(&self.path);
@@ -412,8 +425,8 @@ impl App {
         }
         match fs::read_to_string(&path) {
             Ok(raw) => {
-                let (text, crlf) = from_disk(raw);
-                self.docs.push(Doc::new(path, &text, crlf));
+                let (text, disk) = from_disk(raw);
+                self.docs.push(Doc::new(path, &text, disk));
                 self.active = self.docs.len() - 1;
             }
             Err(e) if e.kind() == io::ErrorKind::InvalidData => {
@@ -495,8 +508,8 @@ impl App {
     fn reload_clean(&mut self) {
         for d in self.docs.iter_mut().filter(|d| !d.dirty) {
             if let Ok(raw) = fs::read_to_string(&d.path) {
-                let (text, crlf) = from_disk(raw);
-                d.reload(&text, crlf);
+                let (text, disk) = from_disk(raw);
+                d.reload(&text, disk);
                 d.mtime = mtime(&d.path);
             }
         }
@@ -569,9 +582,9 @@ impl App {
             if let Some(d) = self.docs.iter_mut().find(|d| d.path == path) {
                 apply_lsp(d, &list);
             } else if let Ok(raw) = fs::read_to_string(&path) {
-                let (mut text, crlf) = from_disk(raw);
+                let (mut text, disk) = from_disk(raw);
                 forja_lsp::apply_edits(&mut text, &list);
-                if let Err(e) = fs::write(&path, to_disk(&text, crlf)) {
+                if let Err(e) = fs::write(&path, to_disk(&text, disk)) {
                     error(&format!("No se pudo escribir {}: {e}", path.display()));
                 }
             }
@@ -917,8 +930,8 @@ impl App {
                             let msg = format!("{} tenía cambios sin guardar: no lo recargo", d.name());
                             self.chat.msgs.push((Who::Note, msg));
                         } else if let Ok(raw) = fs::read_to_string(&path) {
-                            let (text, crlf) = from_disk(raw);
-                            d.reload(&text, crlf);
+                            let (text, disk) = from_disk(raw);
+                            d.reload(&text, disk);
                             d.mtime = mtime(&path);
                         }
                     }
@@ -1183,7 +1196,17 @@ impl App {
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, KeyboardShortcut as K, Modifiers as M};
-        let pressed = |k| ctx.input_mut(|i| i.consume_shortcut(&k));
+        // Al consumir un atajo se quita también su letra como texto: con Alt, Windows la manda igualmente y el
+        // editor la escribiría (Mayús+Alt+F dejaba una «F»).
+        let pressed = |k: K| {
+            ctx.input_mut(|i| {
+                let hit = i.consume_shortcut(&k);
+                if hit {
+                    i.events.retain(|e| !matches!(e, egui::Event::Text(t) if t.eq_ignore_ascii_case(k.logical_key.name())));
+                }
+                hit
+            })
+        };
         // Con Mayús antes que sin ella: Ctrl+O también acepta Ctrl+Mayús+O.
         let cs = M::COMMAND | M::SHIFT;
         if pressed(K::new(cs, Key::P)) { self.palette = Some(Palette::new(Mode::Commands, String::new())) }
@@ -1876,8 +1899,8 @@ impl App {
                 continue;
             }
             if let Ok(raw) = fs::read_to_string(&d.path) {
-                let (text, crlf) = from_disk(raw);
-                if d.reload(&text, crlf) {
+                let (text, disk) = from_disk(raw);
+                if d.reload(&text, disk) {
                     self.toasts.add(format!("{} cambió en disco: recargado", d.name()));
                 }
             }
@@ -2277,8 +2300,8 @@ impl eframe::App for App {
                 if let (Some(reload), Some(d)) = (choice, self.docs.get_mut(self.active)) {
                     if reload {
                         if let Ok(raw) = fs::read_to_string(&d.path) {
-                            let (text, crlf) = from_disk(raw);
-                            d.reload(&text, crlf);
+                            let (text, disk) = from_disk(raw);
+                            d.reload(&text, disk);
                             d.dirty = false;
                         }
                     }
@@ -2404,10 +2427,10 @@ mod tests {
 
     #[test]
     fn line_endings_roundtrip() {
-        for raw in ["a\r\nb\r\n", "a\nb\n", "", "sin salto"] {
-            let (text, crlf) = from_disk(raw.to_owned());
-            assert!(!text.contains('\r'));
-            assert_eq!(to_disk(&text, crlf), raw);
+        for raw in ["a\r\nb\r\n", "a\nb\n", "", "sin salto", "\u{feff}x\r\ny"] {
+            let (text, disk) = from_disk(raw.to_owned());
+            assert!(!text.contains('\r') && !text.starts_with('\u{feff}'));
+            assert_eq!(to_disk(&text, disk), raw);
         }
     }
 
