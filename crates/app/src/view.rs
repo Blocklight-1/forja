@@ -284,6 +284,9 @@ pub fn editor(
         let resp = ui.interact(rect, id, Sense::click_and_drag());
         let origin = rect.min;
         let text_x = origin.x + gutter;
+        // El margen se queda fijo a la izquierda de lo que se ve aunque el texto se desplace en horizontal.
+        let gx = origin.x + viewport.min.x;
+        let text_left = gx + gutter;
         // Columnas que se ven, para maquetar solo ese tramo de las líneas largas.
         let cols = (((viewport.min.x - gutter) / char_w).max(0.0) as usize, ((viewport.max.x - gutter) / char_w).max(0.0) as usize + 1);
         let row_at = |y: f32| (((y - origin.y) / lh).floor().max(0.0) as usize).min(rows - 1);
@@ -295,7 +298,7 @@ pub fn editor(
 
         // Ratón: clic (Mayús extiende, Alt añade un cursor), arrastre, doble y triple clic, flechas de plegado.
         if let Some(p) = ui.ctx().pointer_interact_pos().filter(|_| resp.hovered() || resp.dragged()) {
-            let in_gutter = p.x < text_x;
+            let in_gutter = p.x < text_left;
             if resp.hovered() && !in_gutter {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
             }
@@ -305,7 +308,7 @@ pub fn editor(
                     Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, modifiers, .. } => Some(*modifiers),
                     _ => None,
                 });
-                (i.pointer.primary_pressed(), m.unwrap_or(i.modifiers), i.pointer.press_origin().is_some_and(|o| o.x < text_x))
+                (i.pointer.primary_pressed(), m.unwrap_or(i.modifiers), i.pointer.press_origin().is_some_and(|o| o.x < text_left))
             });
             if pressed && resp.hovered() {
                 ui.memory_mut(|mem| {
@@ -314,7 +317,7 @@ pub fn editor(
                 });
                 let line = line_of_row(&hidden, row_at(p.y));
                 let folded = hidden.iter().any(|h| h.0 == line + 1);
-                if in_gutter && p.x >= origin.x + num_w {
+                if in_gutter && p.x >= gx + num_w {
                     if folded || can_fold(&d.text.rope, line) {
                         d.text.toggle_fold(v, line);
                         ui.ctx().request_repaint();
@@ -367,7 +370,8 @@ pub fn editor(
             })
             .collect();
         let hover = ui.ctx().pointer_hover_pos().filter(|_| resp.hovered());
-        let gutter_hover = hover.is_some_and(|p| p.x < text_x);
+        let gutter_hover = hover.is_some_and(|p| p.x < text_left);
+        let mut margin = Vec::new();
         let mark_fill = vis.hyperlink_color.gamma_multiply(0.25);
         let mut over_diag = false;
         let mut hovered = None;
@@ -433,22 +437,10 @@ pub fn editor(
                 }
             }
 
-            // Margen: número (el de la línea del cursor más claro) y flecha de plegado.
-            if opts.numbers {
-                let num = line + 1;
-                let color = if line == cur_line { strong } else { weak };
-                let job = LayoutJob::simple_singleline(num.to_string(), font.clone(), color);
-                let ng = ui.fonts_mut(|f| f.layout_job(job));
-                painter.galley(pos2(origin.x + num_w - char_w * 0.5 - ng.size().x, y + (lh - ng.size().y) * 0.5), ng, color);
-            }
-            if folded || gutter_hover && can_fold(rope, line) {
-                let icon = if folded { ph::CARET_RIGHT } else { ph::CARET_DOWN };
-                let c = pos2(origin.x + num_w + fold_w * 0.5, y + lh * 0.5);
-                painter.text(c, Align2::CENTER_CENTER, icon, FontId::proportional(font.size * 0.9), if folded { strong } else { weak });
-            }
+            margin.push((line, y, folded));
 
             // Carácter de una palabra bajo el ratón, para pedir su documentación.
-            if let Some(p) = hover.filter(|p| p.x >= text_x && p.y >= y && p.y < y + lh) {
+            if let Some(p) = hover.filter(|p| p.x >= text_left && p.y >= y && p.y < y + lh) {
                 let near = g.col(p.x - text_x, lh).min(n);
                 let c = if p.x < x_of(near) { near.checked_sub(1) } else { Some(near) };
                 if let Some(c) = c.filter(|&c| c < n && x_of(c) <= p.x && p.x <= x_of(c + 1)) {
@@ -457,6 +449,27 @@ pub fn editor(
             }
         }
         d.wide = wide;
+
+        // Margen encima del texto que pasa por debajo al desplazarse: número (el de la línea del cursor más claro)
+        // y flecha de plegado. La raya solo aparece cuando hay texto escondido detrás.
+        let band = Rect::from_min_max(pos2(gx, origin.y + viewport.min.y), pos2(text_left, origin.y + viewport.max.y));
+        painter.rect_filled(band, 0.0, vis.extreme_bg_color);
+        if viewport.min.x > 0.0 {
+            painter.vline(text_left, band.y_range(), vis.widgets.noninteractive.bg_stroke);
+        }
+        for (line, y, folded) in margin {
+            if opts.numbers {
+                let color = if line == cur_line { strong } else { weak };
+                let job = LayoutJob::simple_singleline((line + 1).to_string(), font.clone(), color);
+                let ng = ui.fonts_mut(|f| f.layout_job(job));
+                painter.galley(pos2(gx + num_w - char_w * 0.5 - ng.size().x, y + (lh - ng.size().y) * 0.5), ng, color);
+            }
+            if folded || gutter_hover && can_fold(rope, line) {
+                let icon = if folded { ph::CARET_RIGHT } else { ph::CARET_DOWN };
+                let c = pos2(gx + num_w + fold_w * 0.5, y + lh * 0.5);
+                painter.text(c, Align2::CENTER_CENTER, icon, FontId::proportional(font.size * 0.9), if folded { strong } else { weak });
+            }
+        }
 
         // Rectángulo del cursor principal, aunque esté fuera de la vista.
         let row = row_of_line(&hidden, cur_line);
@@ -513,7 +526,9 @@ pub fn editor(
         if moved {
             let align = center.then_some(egui::Align::Center);
             // Sin animación: cada tecla es un solo frame, no una decena.
-            ui.scroll_to_rect_animation(cursor.expand2(vec2(char_w * 2.0, 0.0)), align, egui::style::ScrollAnimation::none());
+            // Con el margen a la izquierda: el cursor no debe quedar escondido debajo de él.
+            let target = Rect::from_min_max(pos2(cursor.min.x - gutter - char_w * 2.0, cursor.min.y), pos2(cursor.max.x + char_w * 2.0, cursor.max.y));
+            ui.scroll_to_rect_animation(target, align, egui::style::ScrollAnimation::none());
         }
         (cursor, hovered.filter(|_| !over_diag))
     });

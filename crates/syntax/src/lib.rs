@@ -12,9 +12,10 @@ use two_face::theme::{EmbeddedLazyThemeSet, EmbeddedThemeName};
 
 /// Cada cuántas líneas se guarda el estado del parser: menos memoria cuanto más grande, más trabajo al editar.
 const STEP: usize = 128;
-/// Líneas que se pueden colorear por frame; si hace falta más (saltar al final de un archivo enorme), el resto
-/// sigue en los frames siguientes y mientras tanto se ve sin colores.
-const BUDGET: usize = 4000;
+/// Tiempo de colorear por frame; si hace falta más (saltar al final de un archivo enorme), el resto sigue en los
+/// frames siguientes y mientras tanto se ve sin colores. Por tiempo y no por líneas: 4000 líneas de Rust son
+/// ~270 ms y el editor iba a tirones mientras coloreaba.
+const BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
 /// Líneas más largas que esto (minificados) van sin colores: syntect tarda mucho en ellas.
 const MAX_LINE: usize = 10_000;
 
@@ -89,7 +90,9 @@ impl Highlighter {
     /// llegar: hay que volver a llamar en el siguiente.
     pub fn prepare(&self, c: &mut Colors, rope: &Rope, path: &Path, theme: &str, first: usize, last: usize) -> bool {
         let last = last.min(rope.len_lines().saturating_sub(1));
-        let syntax = self.syntax_for(path, &rope.line(0).to_string());
+        // Para reconocer `#!/bin/bash` y similares basta el principio de la primera línea.
+        let head: String = rope.line(0).chars().take(512).collect();
+        let syntax = self.syntax_for(path, &head);
         let key = (syntax.name.clone(), theme.to_owned());
         if c.key != key {
             *c = Colors { key, ..Colors::default() };
@@ -105,21 +108,31 @@ impl Highlighter {
         if c.checkpoints.is_empty() {
             c.checkpoints.push((ParseState::new(syntax), HighlightState::new(&painter, ScopeStack::new())));
         }
-        let k = (first / STEP).min(c.checkpoints.len() - 1);
+        // Se sigue desde el último estado guardado cuyas líneas visibles anteriores ya tienen color.
+        let mut k = (first / STEP).min(c.checkpoints.len() - 1);
+        while k + 1 < c.checkpoints.len()
+            && (k + 1) * STEP <= last
+            && (first.max(k * STEP)..(k + 1) * STEP).all(|l| c.lines.contains_key(&l))
+        {
+            k += 1;
+        }
         let (mut ps, mut hs) = c.checkpoints[k].clone();
         let fallback = self.foreground(&c.key.1);
-        let mut budget = BUDGET;
+        let deadline = std::time::Instant::now() + BUDGET;
         for l in k * STEP..=last {
             if l % STEP == 0 && l / STEP == c.checkpoints.len() {
                 c.checkpoints.push((ps.clone(), hs.clone()));
             }
-            if budget == 0 {
+            // Solo se para justo después de guardar un estado: así cada llamada avanza al menos `STEP` líneas y
+            // la siguiente sigue desde ahí (parar antes haría empezar siempre desde el mismo punto, sin fin).
+            if l % STEP == 0 && l > k * STEP && std::time::Instant::now() > deadline {
                 return false;
             }
-            budget -= 1;
-            let text = rope.line(l).to_string();
+            // Las líneas larguísimas ni se copian: van sin colores.
+            let len = rope.line(l).len_bytes();
+            let text = if len > MAX_LINE { String::new() } else { rope.line(l).to_string() };
             let mut spans = Vec::new();
-            let ops = if text.len() > MAX_LINE { None } else { ps.parse_line(&text, &self.syntaxes).ok() };
+            let ops = if len > MAX_LINE { None } else { ps.parse_line(&text, &self.syntaxes).ok() };
             match ops {
                 Some(ops) => {
                     for (style, s) in HighlightIterator::new(&mut hs, &ops, &text, &painter) {
@@ -129,7 +142,7 @@ impl Highlighter {
                     }
                 }
                 // Si la gramática falla, la línea se ve sin colores pero nunca desaparece texto.
-                None => spans.push(Span { len: text.len() as u32, color: fallback, italic: false, underline: false }),
+                None => spans.push(Span { len: len as u32, color: fallback, italic: false, underline: false }),
             }
             if l >= first {
                 c.lines.insert(l, spans);
@@ -179,20 +192,22 @@ mod tests {
         let text: String = (0..1000).map(|i| format!("let x{i} = \"ñ\";\n")).collect();
         let mut rope = Rope::from_str(&text);
         let mut c = Colors::default();
-        assert!(hl.prepare(&mut c, &rope, Path::new("a.rs"), "Nord", 500, 510));
+        // Como el editor: un poco cada frame. Con un tope, para que un bucle sin fin falle en vez de colgar.
+        let ready = |c: &mut Colors, rope: &Rope, first, last| (0..10_000).any(|_| hl.prepare(c, rope, Path::new("a.rs"), "Nord", first, last));
+        assert!(ready(&mut c, &rope, 500, 510));
         assert!(c.line(499).is_none() && c.line(505).is_some());
         let total: u32 = c.line(505).unwrap().iter().map(|s| s.len).sum();
         assert_eq!(total as usize, rope.line(505).len_bytes(), "cubre todos los bytes de la línea");
         let before = c.line(505).unwrap().to_vec();
         rope.insert(0, "/*");
         c.invalidate(0);
-        assert!(hl.prepare(&mut c, &rope, Path::new("a.rs"), "Nord", 505, 505));
+        assert!(ready(&mut c, &rope, 505, 505));
         assert_ne!(c.line(505).unwrap(), &before[..], "tras abrir un comentario arriba, la línea cambia de color");
         // Saltar lejos en un archivo grande: se colorea en varios frames.
         let big = Rope::from_str(&text.repeat(10));
         let mut c = Colors::default();
         assert!(!hl.prepare(&mut c, &big, Path::new("a.rs"), "Nord", 9000, 9010));
-        while !hl.prepare(&mut c, &big, Path::new("a.rs"), "Nord", 9000, 9010) {}
+        assert!(ready(&mut c, &big, 9000, 9010));
         assert!(c.line(9005).is_some());
         for t in ["gruvbox-light", "gruvbox-dark", "OneHalfLight", "InspiredGitHub", "TwoDark", "Solarized (light)", "Nord"] {
             assert!(Highlighter::themes().contains(&t), "{t}");

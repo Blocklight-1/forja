@@ -117,10 +117,11 @@ fn line_str(r: &Rope, l: usize) -> String {
     r.slice(a..a + line_len(r, l)).to_string()
 }
 
-/// Ancho de la sangría (tabulador = 4). `None` si la línea está en blanco.
-fn indent_width(s: &str) -> Option<usize> {
+/// Ancho de la sangría de la línea `l` (tabulador = 4). `None` si está en blanco. Lee solo el principio de la
+/// línea, sin copiarla: en líneas de decenas de miles de caracteres copiarla en cada frame llena la memoria.
+fn indent_width(r: &Rope, l: usize) -> Option<usize> {
     let mut w = 0;
-    for c in s.chars() {
+    for c in r.line(l).chars() {
         match c {
             ' ' => w += 1,
             '\t' => w += 4,
@@ -255,18 +256,15 @@ pub fn bracket_pair(r: &Rope, p: usize) -> Option<(usize, usize)> {
 /// Si la línea abre un bloque, su última línea plegable: hasta antes del cierre si acaba en `{ [ (`, o hasta
 /// donde la sangría vuelve a su nivel (Python, YAML…).
 pub fn fold_end(r: &Rope, line: usize) -> Option<usize> {
-    let text = line_str(r, line);
-    let t = text.trim_end();
-    if t.ends_with(['{', '[', '(']) {
-        let open = r.line_to_char(line) + t.chars().count() - 1;
+    if let Some(open) = opener_at_end(r, line) {
         // shortcut: como mucho 1 M de caracteres hasta el cierre; un bloque mayor no se pliega.
         let cl = r.char_to_line(pair_of(r, open, 1_000_000)?);
         return (cl > line + 1).then(|| cl - 1);
     }
-    let ind = indent_width(&text)?;
+    let ind = indent_width(r, line)?;
     let mut end = None;
     for l in line + 1..r.len_lines() {
-        match indent_width(&line_str(r, l)) {
+        match indent_width(r, l) {
             None => {}
             Some(w) if w > ind => end = Some(l),
             Some(_) => break,
@@ -277,12 +275,24 @@ pub fn fold_end(r: &Rope, line: usize) -> Option<usize> {
 
 /// Comprobación barata para dibujar la flecha: la línea acaba en `{ [ (` o la siguiente con texto va más sangrada.
 pub fn can_fold(r: &Rope, line: usize) -> bool {
-    let text = line_str(r, line);
-    if text.trim_end().ends_with(['{', '[', '(']) {
+    if opener_at_end(r, line).is_some() {
         return line + 1 < r.len_lines();
     }
-    let Some(ind) = indent_width(&text) else { return false };
-    (line + 1..r.len_lines().min(line + 6)).find_map(|l| indent_width(&line_str(r, l))).is_some_and(|w| w > ind)
+    let Some(ind) = indent_width(r, line) else { return false };
+    (line + 1..r.len_lines().min(line + 6)).find_map(|l| indent_width(r, l)).is_some_and(|w| w > ind)
+}
+
+/// Posición del `{ [ (` con que acaba la línea (sin contar espacios del final), leyendo desde el final.
+fn opener_at_end(r: &Rope, line: usize) -> Option<usize> {
+    let (start, mut i) = (r.line_to_char(line), line_end(r, line));
+    let mut it = r.chars_at(i);
+    while let Some(c) = it.prev().filter(|_| i > start) {
+        i -= 1;
+        if !c.is_whitespace() {
+            return "{[(".contains(c).then_some(i);
+        }
+    }
+    None
 }
 
 /// Posición LSP (línea y columna en UTF-16) de un carácter.

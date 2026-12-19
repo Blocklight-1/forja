@@ -148,6 +148,8 @@ struct Doc {
     goto: Option<usize>,
     /// Seleccionar este rango y hacerlo visible sin quitar el foco a quien lo tenga (buscar).
     reveal: Option<(usize, usize)>,
+    /// Texto de la vista previa de Markdown y la versión de la que salió.
+    preview_text: Option<(u64, usize, String)>,
     /// Hay cambios que el servidor LSP aún no conoce.
     changed: bool,
     /// Fecha del archivo en disco cuando se leyó o guardó, para notar cambios de fuera.
@@ -172,6 +174,21 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+/// Topes de la vista previa de Markdown. Solo se pintan los bloques visibles, pero una tabla o lista es un solo
+/// bloque y se pinta entera (una tabla de 150 000 filas llenaba más de 1,5 GB; una de 11 000, 160 MB).
+const PREVIEW_MAX: usize = 1024 * 1024;
+const PREVIEW_BLOCK: usize = 2000;
+
+/// Líneas seguidas sin una en blanco del bloque más largo (tabla, lista…).
+fn longest_block(text: &str) -> usize {
+    let (mut run, mut max) = (0, 0);
+    for line in text.lines() {
+        run = if line.trim().is_empty() { 0 } else { run + 1 };
+        max = max.max(run);
+    }
+    max
+}
+
 /// Inicio (en caracteres) de la palabra que acaba en `cursor`.
 fn word_start(r: &Rope, cursor: usize) -> usize {
     let mut i = cursor.min(r.len_chars());
@@ -193,7 +210,7 @@ impl Doc {
     fn new(path: PathBuf, text: &str, disk: Disk) -> Doc {
         let mtime = mtime(&path);
         let text = Buffer::new(text);
-        Doc { path, text, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal: None, changed: false, mtime, conflict: false }
+        Doc { path, text, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal: None, preview_text: None, changed: false, mtime, conflict: false }
     }
 
     /// Cursor principal de la vista de la izquierda.
@@ -2419,9 +2436,21 @@ impl eframe::App for App {
                 let out = if is_md && d.preview {
                     ui.columns(2, |c| {
                         let out = editor(&mut c[0], d, &self.hl, &diags, &opts, &marks, current, 0);
-                        egui::ScrollArea::vertical().id_salt("md").auto_shrink(false).show(&mut c[1], |ui| {
-                            egui_commonmark::CommonMarkViewer::new().show(ui, &mut self.md, &d.text.rope.to_string());
-                        });
+                        let len = d.text.rope.len_bytes();
+                        // El texto se copia solo cuando cambia, no en cada frame.
+                        if len <= PREVIEW_MAX && d.preview_text.as_ref().is_none_or(|(v, _, _)| *v != d.text.version) {
+                            let text = d.text.rope.to_string();
+                            d.preview_text = Some((d.text.version, longest_block(&text), text));
+                        }
+                        if len > PREVIEW_MAX {
+                            c[1].weak(format!("Sin vista previa: el archivo ocupa {:.1} MB y el máximo es {} MB.", len as f64 / 1048576.0, PREVIEW_MAX / 1048576));
+                        } else if let Some((_, block, _)) = d.preview_text.as_ref().filter(|p| p.1 > PREVIEW_BLOCK) {
+                            c[1].weak(format!("Sin vista previa: tiene una tabla o lista de {block} líneas seguidas y el máximo es {PREVIEW_BLOCK}; se pinta entera y llenaría la memoria."));
+                        } else {
+                            let text = &d.preview_text.as_ref().unwrap().2;
+                            let opts = egui_commonmark::CommonMarkScrollOptions::default();
+                            egui_commonmark::CommonMarkViewer::new().show_scrollable(c[1].make_persistent_id(("md", &d.path)), &mut c[1], &mut self.md, &opts, text);
+                        }
                         out
                     })
                 } else {
@@ -2494,6 +2523,12 @@ fn line_col(r: &Rope, line: usize, col: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_longest_markdown_block() {
+        assert_eq!(longest_block("# Título\n\n| a |\n| b |\n| c |\n\ntexto\n"), 3);
+        assert_eq!(longest_block(""), 0);
+    }
 
     #[test]
     fn line_endings_roundtrip() {
