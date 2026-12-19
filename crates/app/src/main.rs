@@ -2299,7 +2299,7 @@ impl eframe::App for App {
                     }
                 });
                 self.take_focus(Zone::Menu, &archivo.response);
-                ui.menu_button("Código", |ui| {
+                let codigo = ui.menu_button("Código", |ui| {
                     if ui.button(format!("{}  {}", ph::BRACKETS_CURLY, "Autocompletar  Ctrl+Espacio")).clicked() { self.request(Req::Completion) }
                     if ui.button(format!("{}  {}", ph::CROSSHAIR, "Ir a definición  F12")).clicked() { self.request(Req::Definition) }
                     if ui.button(format!("{}  Buscar referencias  Mayús+F12", ph::LIST_MAGNIFYING_GLASS)).clicked() { self.exec(Cmd::References) }
@@ -2322,7 +2322,7 @@ impl eframe::App for App {
                 if ui.button("Chat").on_hover_text("Chat con el modelo que elijas (Ctrl+L)").clicked() {
                     self.chat.open = !self.chat.open;
                 }
-                ui.menu_button("Tareas", |ui| {
+                let tareas = ui.menu_button("Tareas", |ui| {
                     if ui.button(format!("{}  {}", ph::TERMINAL_WINDOW, "Nueva terminal")).clicked() { self.new_terminal() }
                     if ui.button(format!("{}  {}", ph::SWAP, "Mostrar/ocultar panel  Ctrl+J")).clicked() { self.term_open = !self.term_open }
                     ui.separator();
@@ -2337,13 +2337,20 @@ impl eframe::App for App {
                         if ui.button(&name).clicked() { self.run(&name, &cmd) }
                     }
                 });
-                ui.menu_button("Ajustes", |ui| {
+                let ajustes = ui.menu_button("Ajustes", |ui| {
                     if ui.button(format!("{}  {}", ph::PALETTE, "Apariencia  Ctrl+,")).clicked() { self.exec(Cmd::Look) }
                     if ui.button(format!("{}  {}", ph::KEY, "Modelos y API keys")).clicked() { self.exec(Cmd::Models) }
                     if ui.button(format!("{}  Acerca de y licencias", ph::INFO)).clicked() {
                         (self.settings_open, self.page) = (true, Some(Page::About));
                     }
                 });
+                // Esc cierra el menú abierto y deja el foco en su botón, para seguir con ← → e Intro.
+                let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                for m in [&archivo, &codigo, &tareas, &ajustes] {
+                    if esc && m.inner.is_some() {
+                        m.response.request_focus();
+                    }
+                }
             });
         });
 
