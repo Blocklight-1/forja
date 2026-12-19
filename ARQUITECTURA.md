@@ -89,6 +89,39 @@ El servidor de un lenguaje solo se arranca al abrir un archivo de ese lenguaje. 
 | 11 ✅ | Pruebas de estrés (31 archivos: líneas de 10 M de caracteres, HTML de 200 000 líneas, comentarios sin cerrar, Unicode difícil, codificaciones, binario): todas por debajo de 40 MB + 3× el tamaño del archivo. Codificaciones: UTF-16 (con o sin BOM) y Windows-1252 se abren y se guardan igual; UTF-8 roto y binario, en solo lectura con aviso y «Editar igualmente». Teclado: F6/Mayús+F6 entre zonas, Ctrl+1 editor, Ctrl+0 lateral, Ctrl+Tab y Ctrl+AvPág/RePág entre pestañas, ←/→ en el árbol, Alt sola para los menús, anillo de foco visible | Uso con teclado y archivos raros |
 | Después | Depurador (DAP), marcas de git en el margen del editor, atajos configurables | — |
 
+## Plan del hito 12: lo que se trae de VS Code (decidido el 20-12-2026, sin empezar)
+
+Regla legal: se toman ideas de interfaz (menús, barra de iconos, esquema, navegación), que no tienen derechos de autor, pero nunca el nombre ni el logo de VS Code, sus iconos «Codicons», sus textos ni la marca «Copilot». Iconos solo de Phosphor (MIT) y textos propios. No imitar su combinación de colores y disposición hasta parecerse a VS Code: el diseño 7 es propio.
+
+Orden de trabajo, por uso diario:
+
+1. **Uso diario**
+   - **Aviso de archivo binario en el centro.** Al abrirlo: ventana en el centro que tapa lo suficiente para molestar, sin ocupar toda la pantalla, con «No abrir» y «Abrir en solo lectura». Al pulsar «Editar igualmente»: otra igual, con «Entiendo que puedo corromperlo» y «Seguir en solo lectura». Las dos llevan «No volver a mostrar», que se vuelve a activar en Ajustes.
+   - **Menús que faltan:** Editar (deshacer, rehacer, cortar, copiar, pegar…), Selección, Ver, Ir y **Ayuda**.
+   - **Navegación ← →:** volver a donde estaba el cursor antes de un salto (F12, buscar, Ctrl+G), también entre archivos. Con Alt+← / Alt+→, los botones atrás/adelante del ratón y dos flechas en la barra.
+   - **Ayuda con F1** (y desde el menú Ayuda): pestaña de solo lectura con una guía en Markdown de cada función, índice clicable y Ctrl+F. Solo en castellano, comprimida dentro del exe (unos 20–40 KB). Debe responder a la mayoría de las dudas.
+2. **Lateral, bienvenida y avisos**
+   - **Esquema del archivo:** funciones y clases sacadas del servidor LSP.
+   - **Historial del archivo:** commits de git que lo tocaron, con sus diferencias.
+   - **Pantalla de bienvenida:** logo de Forja de fondo, atajos dibujados como teclas, carpetas recientes y archivos recientes.
+   - **Reabrir la sesión anterior:** carpeta y pestañas. Si Forja se abre con un archivo, solo se abre ese archivo, sin bienvenida ni sesión anterior.
+   - **Barra lateral vacía:** dos botones, «Abrir carpeta…» (Ctrl+Mayús+O) y debajo «Abrir archivo…» (Ctrl+O).
+   - **Campana de notificaciones** en la barra de estado: los avisos pasajeros y también los errores que hoy salen en una ventana de Windows. Se marca hasta que se abre.
+3. **Chat**
+   - **Sesiones guardadas** por carpeta, sin límite; se borran a mano y solo se carga la que se abre.
+   - **Modo de permisos y modelo** junto a la caja de texto.
+   - **Botón para adjuntar archivos.**
+   - Descartado: dictado por voz.
+4. **Aspecto**
+   - **Paneles como tarjetas** (esquinas redondeadas y separación) y **barra de iconos vertical** en lugar de las pestañas del lateral. De serie en el diseño 7 y se pueden quitar en Ajustes › Apariencia; los diseños 1, 2 y 3 quedan igual.
+   - **Botones de disposición** para mostrar u ocultar la barra lateral, el panel inferior y el chat.
+   - **Caja de búsqueda central** en la barra, que abre la paleta.
+5. **Modo restringido**
+   - Al abrir una carpeta en la que aún no confías, se bloquean los **comandos y escrituras del agente** y las **tareas del proyecto** (npm, gradlew, cargo…) hasta que digas que confías.
+   - Los servidores de lenguaje y la terminal no se bloquean.
+
+Descartado: menús dentro de la barra de título (ventana sin marco); extensiones y desarrollo remoto (fuera del alcance desde el principio).
+
 Cada hito acaba con una medición de RAM (memoria privada, ventana maximizada con archivos abiertos):
 
 | Hito | RAM privada |
