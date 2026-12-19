@@ -1,0 +1,221 @@
+//! Piezas de interfaz propias de Forja: pestañas, filas del árbol, botones de icono, cabeceras de panel y
+//! avisos. Los cambios de color se animan con la duración de Ajustes › Apariencia (0 = sin animación);
+//! egui solo vuelve a dibujar mientras dura una transición, así que en reposo no gastan CPU.
+
+use crate::{look, seti};
+use eframe::egui::{self, Color32, FontFamily, FontId, Id, Rect, Response, Sense, Stroke, Vec2};
+pub use egui_phosphor::regular as ph;
+use std::path::Path;
+
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    a.lerp_to_gamma(b, t.clamp(0.0, 1.0))
+}
+
+/// 0 → 1 al pasar el ratón por encima, con la duración de las animaciones.
+fn hover_t(ui: &egui::Ui, id: Id, hovered: bool) -> f32 {
+    ui.ctx().animate_bool_with_time(id.with("hover"), hovered, ui.style().animation_time)
+}
+
+fn accent(ui: &egui::Ui) -> Color32 {
+    ui.visuals().hyperlink_color
+}
+
+fn hover_fill(ui: &egui::Ui) -> Color32 {
+    ui.visuals().widgets.hovered.weak_bg_fill
+}
+
+/// Icono de tipo de archivo (Seti) con el color de su lenguaje.
+pub fn file_icon(path: &Path, dark: bool) -> (char, Color32) {
+    let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    // pubspec es de Dart aunque sea YAML.
+    let key = if name.starts_with("pubspec.") { ".dart".to_owned() } else { name.clone() };
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase()));
+    let hit = seti::ICONS.iter().find(|i| i.0 == key).or_else(|| ext.and_then(|e| seti::ICONS.iter().find(|i| i.0 == e)));
+    let (c, d, l) = hit.map_or(seti::DEFAULT, |&(_, c, d, l)| (c, d, l));
+    let rgb = if dark { d } else { l };
+    (c, Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8))
+}
+
+fn paint_file_icon(ui: &egui::Ui, pos: egui::Pos2, path: &Path, size: f32) {
+    let (c, color) = file_icon(path, ui.visuals().dark_mode);
+    let font = FontId::new(size * 1.25, FontFamily::Name(look::FILE_ICONS.into()));
+    ui.painter().text(pos, egui::Align2::CENTER_CENTER, c, font, color);
+}
+
+/// Botón cuadrado con un icono de Phosphor; el fondo aparece suavemente al pasar el ratón.
+pub fn icon_button(ui: &mut egui::Ui, icon: &str, tip: &str) -> Response {
+    let s = ui.spacing().interact_size.y;
+    let (rect, r) = ui.allocate_exact_size(Vec2::splat(s), Sense::click());
+    let t = hover_t(ui, r.id, r.hovered());
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    if t > 0.0 {
+        ui.painter().rect_filled(rect, radius, hover_fill(ui).gamma_multiply(t));
+    }
+    let color = mix(ui.visuals().weak_text_color(), ui.visuals().text_color(), t);
+    let size = ui.style().text_styles[&egui::TextStyle::Body].size * 1.15;
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, FontId::proportional(size), color);
+    r.on_hover_text(tip)
+}
+
+/// Cabecera de un panel: icono y título a la izquierda, botones a la derecha.
+pub fn header(ui: &mut egui::Ui, icon: &str, title: &str, buttons: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(icon).color(accent(ui)));
+        ui.label(egui::RichText::new(title).strong());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), buttons);
+    });
+    let r = ui.available_rect_before_wrap();
+    ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color));
+    ui.add_space(4.0);
+}
+
+/// Pestaña de la barra lateral (Archivos, Buscar, Git): icono, texto y subrayado de acento que crece.
+pub fn side_tab(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -> Response {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(format!("{icon} {label}"), font, Color32::PLACEHOLDER);
+    let size = galley.size() + Vec2::new(14.0, 10.0);
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    let hover = hover_t(ui, r.id, r.hovered());
+    let on = ui.ctx().animate_bool_with_time(r.id.with("sel"), selected, ui.style().animation_time);
+    let text = mix(ui.visuals().weak_text_color(), ui.visuals().text_color(), hover.max(on));
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, text);
+    if on > 0.0 {
+        let w = rect.width() * on;
+        let line = Rect::from_center_size(egui::pos2(rect.center().x, rect.bottom() - 1.0), Vec2::new(w, 2.0));
+        ui.painter().rect_filled(line, 1.0, accent(ui));
+    }
+    r
+}
+
+/// Fila del árbol de archivos. `dir` es `Some(abierta)` para carpetas.
+pub fn tree_row(ui: &mut egui::Ui, depth: usize, path: &Path, name: &str, selected: bool, dir: Option<bool>) -> Response {
+    let h = ui.spacing().interact_size.y;
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(120.0), h), Sense::click());
+    let t = hover_t(ui, r.id, r.hovered());
+    let sel = ui.ctx().animate_bool_with_time(r.id.with("sel"), selected, ui.style().animation_time);
+    let painter = ui.painter();
+    if sel > 0.0 {
+        painter.rect_filled(rect, 2.0, ui.visuals().selection.bg_fill.gamma_multiply(sel));
+        painter.rect_filled(Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height())), 0.0, accent(ui).gamma_multiply(sel));
+    }
+    if t > 0.0 && !selected {
+        painter.rect_filled(rect, 2.0, hover_fill(ui).gamma_multiply(t * 0.7));
+    }
+    let size = ui.style().text_styles[&egui::TextStyle::Body].size;
+    let mut x = rect.left() + 6.0 + depth as f32 * size * 1.1;
+    let y = rect.center().y;
+    let weak = ui.visuals().weak_text_color();
+    match dir {
+        Some(open) => {
+            // La flecha gira al abrir y cerrar.
+            let turn = ui.ctx().animate_bool_with_time(r.id.with("open"), open, ui.style().animation_time);
+            let caret = if turn > 0.5 { ph::CARET_DOWN } else { ph::CARET_RIGHT };
+            painter.text(egui::pos2(x + 5.0, y), egui::Align2::CENTER_CENTER, caret, FontId::proportional(size * 0.8), weak);
+            x += size;
+            let folder = if open { ph::FOLDER_OPEN } else { ph::FOLDER_SIMPLE };
+            painter.text(egui::pos2(x + 7.0, y), egui::Align2::CENTER_CENTER, folder, FontId::proportional(size * 1.05), mix(weak, accent(ui), 0.55));
+        }
+        None => {
+            x += size;
+            paint_file_icon(ui, egui::pos2(x + 7.0, y), path, size);
+        }
+    }
+    x += size * 1.5;
+    let color = mix(ui.visuals().text_color(), ui.visuals().strong_text_color(), t);
+    ui.painter().text(egui::pos2(x, y), egui::Align2::LEFT_CENTER, name, FontId::proportional(size), color);
+    r
+}
+
+/// Pestaña de archivo: icono de su lenguaje, punto si hay cambios sin guardar y × que aparece al pasar el
+/// ratón. Devuelve (clic en la pestaña, clic para cerrarla).
+pub fn file_tab(ui: &mut egui::Ui, path: &Path, name: &str, selected: bool, dirty: bool) -> (Response, bool) {
+    let size = ui.style().text_styles[&egui::TextStyle::Body].size;
+    let font = FontId::proportional(size);
+    let galley = ui.painter().layout_no_wrap(name.to_owned(), font.clone(), Color32::PLACEHOLDER);
+    let w = galley.size().x + size * 4.2;
+    let h = ui.spacing().interact_size.y + 8.0;
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let t = hover_t(ui, r.id, r.hovered());
+    let on = ui.ctx().animate_bool_with_time(r.id.with("sel"), selected, ui.style().animation_time);
+    let v = ui.visuals();
+    let radius = v.widgets.inactive.corner_radius.nw.min(6);
+    let shape = egui::CornerRadius { nw: radius, ne: radius, sw: 0, se: 0 };
+    let base = mix(v.panel_fill, v.extreme_bg_color, on);
+    ui.painter().rect_filled(rect, shape, mix(base, hover_fill(ui), t * (1.0 - on) * 0.6));
+    if on > 0.0 {
+        // Línea de acento arriba, que se extiende desde el centro.
+        let line = Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 1.0), Vec2::new(rect.width() * on, 2.0));
+        ui.painter().rect_filled(line, 0.0, accent(ui));
+    }
+    paint_file_icon(ui, egui::pos2(rect.left() + size * 1.1, rect.center().y), path, size);
+    let text = mix(v.weak_text_color(), v.text_color(), on.max(t));
+    ui.painter().galley(egui::pos2(rect.left() + size * 2.0, rect.center().y - galley.size().y / 2.0), galley, text);
+    // A la derecha: punto de «sin guardar», que se convierte en × al pasar el ratón.
+    let close_rect = Rect::from_center_size(egui::pos2(rect.right() - size * 0.95, rect.center().y), Vec2::splat(size * 1.3));
+    let close = ui.interact(close_rect, r.id.with("cerrar"), Sense::click());
+    let close_t = hover_t(ui, close.id, close.hovered());
+    if close_t > 0.0 {
+        ui.painter().rect_filled(close_rect, 3.0, hover_fill(ui).gamma_multiply(close_t));
+    }
+    if r.hovered() || close.hovered() || !dirty {
+        let alpha = if dirty { 1.0 } else { t.max(on * 0.5) };
+        ui.painter().text(close_rect.center(), egui::Align2::CENTER_CENTER, ph::X, FontId::proportional(size * 0.85), v.text_color().gamma_multiply(alpha));
+    } else {
+        ui.painter().circle_filled(close_rect.center(), size * 0.22, v.text_color());
+    }
+    let close_clicked = close.clicked() || r.middle_clicked();
+    (r.on_hover_text(path.display().to_string()), close_clicked)
+}
+
+/// Avisos breves en la esquina inferior derecha que aparecen y se desvanecen.
+#[derive(Default)]
+pub struct Toasts(Vec<(String, Option<f64>)>);
+
+const TOAST_SECS: f64 = 2.6;
+
+impl Toasts {
+    /// La hora de inicio se pone al dibujarlo, en este mismo frame.
+    pub fn add(&mut self, msg: impl Into<String>) {
+        self.0.push((msg.into(), None));
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        let fade = ctx.style_of(ctx.theme()).animation_time as f64 * 2.0;
+        for t in &mut self.0 {
+            t.1.get_or_insert(now);
+        }
+        self.0.retain(|(_, t0)| now - t0.unwrap_or(now) < TOAST_SECS + fade);
+        if self.0.is_empty() {
+            return;
+        }
+        egui::Area::new(Id::unique("avisos"))
+            .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -36.0))
+            .order(egui::Order::Tooltip)
+            .interactable(false)
+            .show(ctx, |ui| {
+                for (msg, t0) in &self.0 {
+                    let age = now - t0.unwrap_or(now);
+                    let alpha = if fade <= 0.0 {
+                        1.0
+                    } else if age < fade {
+                        age / fade
+                    } else {
+                        ((TOAST_SECS + fade - age) / fade).min(1.0)
+                    };
+                    ui.scope(|ui| {
+                        ui.set_opacity(alpha.clamp(0.0, 1.0) as f32);
+                        // Sube un poco mientras aparece.
+                        ui.add_space(((1.0 - alpha.min(1.0)) * 8.0) as f32);
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(ph::CHECK_CIRCLE).color(accent(ui)));
+                                ui.label(msg);
+                            });
+                        });
+                    });
+                }
+            });
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    }
+}

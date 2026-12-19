@@ -1,0 +1,6 @@
+# Los fuentes se guardan con LF; lo binario no se toca.
+* text=auto eol=lf
+*.ttf binary
+*.ico binary
+*.png binary
+*.rgba binary

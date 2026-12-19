@@ -1,0 +1,102 @@
+# Forja: editor de código en Rust
+
+Objetivo: sustituir a VS Code en el uso real de este PC (cualquier lenguaje de programación, Markdown y chat con agente) gastando entre 150 y 300 MB de RAM en lugar de ~1 GB. El nombre es provisional.
+
+Fuera del alcance: compatibilidad con extensiones de VS Code, Remote SSH/WSL, Live Share y notebooks.
+
+## Decisiones
+
+| Tema | Elección | Por qué |
+|---|---|---|
+| Interfaz | `eframe`/`egui` | Ventana nativa con GPU, sin navegador dentro, buen soporte en Windows y rápido de iterar. |
+| Buffer | `TextEdit` de egui (hito 1); `ropey` con widget propio cuando haga falta | El `TextEdit` ya trae deshacer y selección. Se cambia cuando los archivos grandes vayan lentos. |
+| Sintaxis | `syntect` con las gramáticas de `two-face` | Unos 200 lenguajes listos (las mismas gramáticas TextMate que usan Sublime y VS Code). Se puede añadir cualquier `.sublime-syntax`. |
+| Lenguajes | LSP genérico | El soporte de lenguajes no se programa: se usan los mismos servidores que VS Code. Cualquier lenguaje con servidor LSP funciona añadiendo una línea a la configuración. |
+| Agente | Cualquier proveedor con tu API key: Anthropic con su SDK oficial y el resto (OpenAI, Gemini, Mistral, OpenRouter, Ollama…) por su API compatible con la de OpenAI | Ningún modelo viene elegido de serie. Cada clave se guarda en el Administrador de credenciales de Windows. |
+| Apariencia | Diseño 7 (Mezcla Fragua + Clásico) de serie; también 1 Clásico, 2 Minimal, 3 Foco y diseños propios | Todo se cambia en Ajustes › Apariencia con vista previa. Fuentes Archivo y Martian Mono (OFL, en `crates/app/fonts`) dentro del exe, o cualquiera instalada en Windows. |
+| Iconos y animaciones | Phosphor (MIT, `egui-phosphor`) para la interfaz; Seti (MIT, el de VS Code, en `crates/app/fonts/seti.ttf`, tabla en `src/seti.rs`) para cada tipo de archivo con su color | Componentes propios en `src/parts.rs` con transiciones; 4 velocidades en Ajustes, «Sin animación» incluida. Solo se redibuja mientras dura una animación. |
+| Git y búsqueda | El `git` del equipo; `ignore` + `regex` para buscar | Sin librería de git: hace lo mismo que la consola. La búsqueda respeta .gitignore. |
+
+## Crates
+
+```
+forja/
+├─ crates/app        ejecutable: ventana, paneles, pestañas, paleta de comandos
+├─ crates/core       buffer, cursores, selecciones, deshacer (sin interfaz: se prueba solo)
+├─ crates/syntax     resaltado con syntect para ~200 lenguajes
+├─ crates/lsp        cliente LSP genérico: un servidor por lenguaje, según configuración
+├─ crates/workspace  árbol de archivos, vigilancia, búsqueda, git, detección de proyecto
+├─ crates/tasks      procesos con salida por líneas y tareas (flutter, gradle, cargo, npm…)
+├─ crates/agent      chat con Claude y herramientas con confirmación
+└─ crates/config     ajustes en %APPDATA%\forja\ajustes.json: apariencia, diseños propios, proveedores
+```
+
+Dependencias entre crates: `app` depende de todos. `syntax`, `lsp` y `agent` dependen de `core`. Ninguno depende de `app`.
+
+Hilos: la interfaz va en el hilo principal. LSP, procesos, red y vigilancia de archivos van en tokio y hablan con la interfaz por canales. La interfaz nunca espera a un proceso.
+
+## Lenguajes
+
+Se abre **cualquier archivo de texto**. Lo que cambia por lenguaje es cuánta ayuda da el editor:
+
+| Nivel | Qué da | Lenguajes |
+|---|---|---|
+| Texto | Editar y guardar | Todos (hito 1) |
+| Resaltado | Colores de sintaxis | ~200 con `syntect` + `two-face` (hito 2) |
+| Completo | Autocompletado, errores, ir a definición, renombrar, formato | Los que tengan servidor LSP instalado (hito 3) |
+
+Los servidores se configuran en una tabla `extensión → comando`. Hay valores de serie para los habituales (en `crates/lsp/src/lib.rs`), y cualquier otro se añade o cambia con una línea en `%APPDATA%\forja\lsp.toml`:
+
+```toml
+[lsp]
+dart       = "dart language-server"          # Flutter/Dart (viene con Flutter)
+java       = "jdtls"                         # Java y Gradle/Maven (Eclipse JDT LS)
+kotlin     = "kotlin-lsp"
+rust       = "rust-analyzer"
+python     = "pyright-langserver --stdio"
+typescript = "typescript-language-server --stdio"   # también JS
+c          = "clangd"                        # C y C++
+go         = "gopls"
+csharp     = "csharp-ls"
+php        = "intelephense --stdio"
+# …cualquier otro servidor LSP
+```
+
+El servidor de un lenguaje solo se arranca al abrir un archivo de ese lenguaje. Si no está instalado, el archivo se abre igual con resaltado.
+
+## Agente
+
+- Ajustes › Modelos y API keys: añades los proveedores que quieras (tipos de serie y «Compatible con OpenAI» con URL propia). Al guardar, Forja pide su lista de modelos.
+- Cada clave va al Administrador de credenciales de Windows (`forja/key/<proveedor>`). Nunca a disco en texto plano ni a los logs.
+- Modelo por defecto: ninguno (se elige en el chat) salvo que lo fijes en Ajustes.
+- Chat lateral en streaming con Markdown (`egui_commonmark`); el archivo abierto va como contexto si lo marcas.
+- Herramientas con bucle manual: leer, listar y buscar sin preguntar; escribir archivos y ejecutar comandos siempre con permiso.
+
+## Hitos
+
+| # | Hito | Resultado usable |
+|---|---|---|
+| 1 ✅ | `app`: abrir, editar y guardar cualquier archivo de texto, pestañas, árbol de carpetas | Bloc de notas rápido |
+| 2 ✅ | `syntax`: resaltado (~200 lenguajes), números de línea, Markdown con vista previa (`egui_commonmark`, sin imágenes) | Visor y editor diario |
+| 3 ✅ | `lsp` genérico (probado con Dart): errores subrayados y panel de problemas, autocompletado (al escribir y Ctrl+Espacio), ir a definición (F12), formatear (Mayús+Alt+F) | Programar con ayuda en cualquier lenguaje con LSP |
+| 4 ✅ | `tasks`: menú Tareas (flutter run por dispositivo, pub get, test, build apk; gradle build/clean/test/assembleDebug; cargo; scripts de npm), botones Hot reload/Hot restart/Parar, terminal PowerShell, rutas `archivo:línea` clicables | Ciclo Flutter completo |
+| 5 ✅ | Raíz de proyecto por marcadores (Gradle multimódulo), un servidor por proyecto, comandos con rutas entre comillas, progreso del servidor en la barra. Probado con jdtls (Java+Gradle) y kotlin-lsp reales, instalados en `..\_lsp` | Java/Kotlin/Gradle cómodos |
+| 6 ✅ | `agent`: chat en streaming (SDK oficial, TLS de Windows), API key en el Administrador de credenciales, Opus/Sonnet/Haiku, archivo abierto como contexto opcional, herramientas leer/listar/buscar (libres) y escribir/ejecutar (con permiso), caché de prompt | Sustituto del chat de VS Code |
+| 7 ✅ | Paleta de comandos (Ctrl+Mayús+P), ir a archivo (Ctrl+P), búsqueda y reemplazo en el proyecto con regex (Ctrl+Mayús+F), git (cambios, diferencias, commit, push, pull, ramas; Ctrl+Mayús+G), Ajustes › Apariencia con vista previa y diseños propios, chat con varios proveedores | Pulido |
+| 8 ✅ | Editor: buscar y reemplazar en el archivo (Ctrl+F, Ctrl+H, F3), ir a línea (Ctrl+G), cierre de paréntesis y comillas, sangría al pulsar Intro y Tab con la del archivo, recarga de archivos cambiados en disco (aviso si hay cambios sin guardar). Icono propio y Ajustes › Acerca de y licencias | Editor diario |
+| Después | Depurador (DAP), multicursor avanzado, marcas de git en el margen del editor, atajos configurables | — |
+
+Cada hito acaba con una medición de RAM (memoria privada, ventana maximizada con archivos abiertos):
+
+| Hito | RAM privada |
+|---|---|
+| 1 | 34 MB |
+| 2 | 44 MB |
+| 3 | 35 MB (+ lo que gaste cada servidor de lenguaje: `dart` ~120 MB) |
+| 6 | 36 MB |
+| 7 | 39 MB (con ajustes, chat y git abiertos; exe de 19,5 MB) |
+
+## Notas
+
+- Cada crate añade sus dependencias con `cargo add` al llegar a su hito; los crates vacíos son la estructura prevista.
+- Se compila con el Rust de `..\_rust` usando `compilar.ps1`.

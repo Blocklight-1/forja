@@ -1,0 +1,2420 @@
+//! Ventana de Forja: árbol de carpetas, pestañas y editor.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod edit;
+mod git;
+mod look;
+mod parts;
+mod search;
+mod seti;
+
+use eframe::egui;
+use forja_config::{Settings, Side};
+use parts::ph;
+use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+use egui::text::{CCursor, CCursorRange};
+use forja_lsp::{Completion, Diagnostic, Event};
+use std::{
+    collections::{HashMap, HashSet},
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+/// Mete a Forja en un Job Object que mata a todos sus descendientes cuando Forja muere, aunque sea
+/// de golpe (cuelgue, Administrador de tareas). Sin esto, flutter run y los servidores LSP quedarían vivos.
+#[cfg(windows)]
+fn kill_children_on_exit() {
+    use windows_sys::Win32::System::{JobObjects::*, Threading::GetCurrentProcess};
+    // SAFETY: llamadas Win32 con punteros a una estructura local del tamaño que se indica.
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return;
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let size = size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const info).cast(), size);
+        AssignProcessToJobObject(job, GetCurrentProcess());
+        // El handle no se cierra: lo cierra Windows al morir Forja, y entonces mata a los hijos.
+    }
+}
+
+fn main() -> eframe::Result {
+    #[cfg(windows)]
+    kill_children_on_exit();
+    let icon = egui::IconData { rgba: include_bytes!("../assets/forja-64.rgba").to_vec(), width: 64, height: 64 };
+    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_icon(icon), ..Default::default() };
+    eframe::run_native(
+        "Forja",
+        options,
+        Box::new(|cc| {
+            let mut app = App { settings: Settings::load(), ..Default::default() };
+            look::apply(&cc.egui_ctx, &app.settings);
+            app.side_open = app.settings.look.explorer != Side::Hidden;
+            app.chat.model = app.settings.default_model.as_deref().and_then(|m| m.split_once('/')).map(|(p, m)| (p.into(), m.into()));
+            // El hilo de cada servidor LSP despierta la ventana cuando llega algo.
+            let ctx = cc.egui_ctx.clone();
+            app.lsp.wake = Arc::new(move || ctx.request_repaint());
+            if let Some(arg) = std::env::args_os().nth(1).map(PathBuf::from) {
+                if arg.is_dir() { app.set_root(arg) } else { app.open(arg) }
+            }
+            Ok(Box::new(app))
+        }),
+    )
+}
+
+/// El editor trabaja con `\n`; el archivo vuelve a disco con los saltos que tenía.
+// shortcut: un archivo con saltos mezclados se guarda todo en CRLF; detectar por línea si molesta.
+fn from_disk(raw: String) -> (String, bool) {
+    if raw.contains("\r\n") { (raw.replace("\r\n", "\n"), true) } else { (raw, false) }
+}
+
+fn to_disk(text: &str, crlf: bool) -> String {
+    if crlf { text.replace('\n', "\r\n") } else { text.to_owned() }
+}
+
+struct Doc {
+    path: PathBuf,
+    text: String,
+    crlf: bool,
+    dirty: bool,
+    preview: bool,
+    /// Cursor (índice de carácter) según el último frame.
+    cursor: usize,
+    /// Mover el cursor aquí y hacerlo visible en el próximo frame.
+    goto: Option<usize>,
+    /// Mover el cursor aquí sin desplazar la vista (tras cerrar un paréntesis o sangrar).
+    caret: Option<usize>,
+    /// Seleccionar este rango y hacerlo visible sin quitar el foco a quien lo tenga (buscar).
+    reveal: Option<(usize, usize)>,
+    /// Seleccionar este rango sin desplazar la vista (mover líneas).
+    select: Option<(usize, usize)>,
+    /// Selección según el último frame: (ancla, cursor), en caracteres.
+    sel: (usize, usize),
+    /// Hay cambios que el servidor LSP aún no conoce.
+    changed: bool,
+    /// Fecha del archivo en disco cuando se leyó o guardó, para notar cambios de fuera.
+    mtime: Option<std::time::SystemTime>,
+    /// Cambió en disco mientras tenía cambios sin guardar aquí.
+    conflict: bool,
+}
+
+fn mtime(path: &Path) -> Option<std::time::SystemTime> {
+    fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Lista de autocompletado abierta. `start` es dónde empieza la palabra que se completa.
+struct Popup {
+    path: PathBuf,
+    start: usize,
+    items: Vec<Completion>,
+    selected: usize,
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn byte_of(text: &str, ch: usize) -> usize {
+    text.char_indices().nth(ch).map_or(text.len(), |(b, _)| b)
+}
+
+/// Inicio (en caracteres) de la palabra que acaba en `cursor`.
+fn word_start(text: &str, cursor: usize) -> usize {
+    cursor - text[..byte_of(text, cursor)].chars().rev().take_while(|&c| is_word(c)).count()
+}
+
+impl Doc {
+    fn name(&self) -> String {
+        self.path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+    }
+
+    fn save(&mut self) -> io::Result<()> {
+        fs::write(&self.path, to_disk(&self.text, self.crlf))?;
+        self.dirty = false;
+        self.conflict = false;
+        self.mtime = mtime(&self.path);
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct App {
+    root: Option<PathBuf>,
+    /// Contenido de cada carpeta desplegada, para no leer el disco en cada frame.
+    dirs: HashMap<PathBuf, Vec<(PathBuf, bool)>>,
+    docs: Vec<Doc>,
+    active: usize,
+    hl: forja_syntax::Highlighter,
+    md: egui_commonmark::CommonMarkCache,
+    lsp: forja_lsp::Lsp,
+    popup: Option<Popup>,
+    problems: bool,
+    procs: Vec<forja_tasks::Proc>,
+    term: usize,
+    term_open: bool,
+    term_input: String,
+    /// Dispositivos de Flutter de esta carpeta; `None` mientras se buscan.
+    devices: Option<(PathBuf, Arc<Mutex<Option<Vec<(String, String)>>>>)>,
+    chat: Chat,
+    settings: Settings,
+    settings_open: bool,
+    page: Option<Page>,
+    side_open: bool,
+    side: Tab,
+    search: SearchView,
+    git: GitView,
+    palette: Option<Palette>,
+    /// Archivos del proyecto para Ctrl+P; se leen al abrir la lista.
+    files: Vec<PathBuf>,
+    /// Hay un `git pull` en marcha: al acabar se releen los archivos.
+    pulling: bool,
+    /// Carpetas desplegadas en el árbol.
+    expanded: HashSet<PathBuf>,
+    toasts: parts::Toasts,
+    find: Option<Find>,
+    /// Documento del panel derecho con el editor dividido.
+    split: Option<usize>,
+    hover: Hover,
+    /// Para mirar los archivos del disco al volver a la ventana o cada poco mientras corre una tarea.
+    focused: bool,
+    last_check: f64,
+}
+
+#[derive(Default, PartialEq, Clone, Copy)]
+enum Tab {
+    #[default]
+    Files,
+    Search,
+    Git,
+}
+
+enum Page {
+    Look(look::Page),
+    Models(ModelsPage),
+    About,
+}
+
+/// Avisos de copyright y licencias de todo lo que va dentro de forja.exe (generado por scratchpad/py/licencias.py).
+const LICENSES: &str = include_str!("../assets/licencias.txt");
+
+#[derive(Default)]
+struct SearchView {
+    query: String,
+    replace: String,
+    case: bool,
+    word: bool,
+    regex: bool,
+    hits: Vec<search::Hit>,
+    msg: String,
+    focus: bool,
+}
+
+#[derive(Default)]
+struct GitView {
+    status: Option<Result<git::Status, String>>,
+    branches: Vec<String>,
+    checked: HashSet<String>,
+    msg: String,
+    new_branch: String,
+    note: String,
+    /// (ruta, diferencias) mostradas en una ventana.
+    diff: Option<(String, String)>,
+}
+
+type Slot<T> = Arc<Mutex<Option<T>>>;
+
+#[derive(Default)]
+struct ModelsPage {
+    preset: usize,
+    name: String,
+    url: String,
+    key: String,
+    /// Proveedores cuyos modelos se están pidiendo.
+    loading: Vec<(String, Slot<Result<Vec<String>, String>>)>,
+    notes: HashMap<String, String>,
+}
+
+struct Palette {
+    query: String,
+    mode: Mode,
+    selected: usize,
+    /// Seleccionar el texto al abrir (renombrar empieza con el nombre actual).
+    select_all: bool,
+}
+
+impl Palette {
+    fn new(mode: Mode, query: String) -> Palette {
+        Palette { select_all: !query.is_empty(), query, mode, selected: 0 }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Commands,
+    Files,
+    /// Ir a línea (Ctrl+G).
+    Line,
+    /// Nombre nuevo para el símbolo del cursor (F2).
+    Rename,
+}
+
+/// Barra de buscar y reemplazar dentro del archivo (Ctrl+F, Ctrl+H).
+#[derive(Default)]
+struct Find {
+    query: String,
+    with: String,
+    case: bool,
+    word: bool,
+    regex: bool,
+    replace: bool,
+    focus: bool,
+    current: usize,
+    /// Coincidencias y la clave (texto + opciones) con que se calcularon, para no repetir la búsqueda.
+    hits: Vec<(usize, usize)>,
+    key: u64,
+    error: Option<String>,
+}
+
+#[derive(Clone)]
+enum Cmd {
+    OpenFolder,
+    OpenFile,
+    Save,
+    Close,
+    Complete,
+    Definition,
+    Format,
+    Chat,
+    Terminal,
+    NewTerminal,
+    Sidebar,
+    Show(Tab),
+    GoToFile,
+    Look,
+    Models,
+    Pull,
+    Push,
+    Task(String, String),
+    Open(PathBuf),
+    Line(usize, usize),
+    Find(bool),
+    Split,
+    Rename(String),
+    References,
+}
+
+#[derive(PartialEq)]
+enum Who {
+    User,
+    Model,
+    Note,
+}
+
+#[derive(Default)]
+struct Chat {
+    open: bool,
+    agent: Option<forja_agent::Agent>,
+    msgs: Vec<(Who, String)>,
+    input: String,
+    /// (proveedor, modelo) elegidos; ninguno de serie.
+    model: Option<(String, String)>,
+    with_file: bool,
+    busy: bool,
+    usage: String,
+    ask: Option<(String, std::sync::mpsc::Sender<bool>)>,
+}
+
+#[derive(Clone)]
+enum Req {
+    Completion,
+    Definition,
+    Format,
+    Rename(String),
+    References,
+}
+
+/// Documentación al pasar el ratón: dónde está el ratón, desde cuándo y lo que ha contestado el servidor.
+#[derive(Default)]
+struct Hover {
+    path: PathBuf,
+    ch: usize,
+    since: f64,
+    asked: bool,
+    doc: Option<(forja_lsp::Pos, String)>,
+}
+
+fn error(msg: &str) {
+    MessageDialog::new().set_level(MessageLevel::Error).set_title("Forja").set_description(msg).show();
+}
+
+fn read_dir_sorted(dir: &Path) -> Vec<(PathBuf, bool)> {
+    let mut v: Vec<_> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name() != ".git")
+        .map(|e| (e.path(), e.file_type().is_ok_and(|t| t.is_dir())))
+        .collect();
+    v.sort_by_key(|(p, is_dir)| (!is_dir, p.file_name().unwrap_or_default().to_string_lossy().to_lowercase()));
+    v
+}
+
+impl App {
+    fn open(&mut self, path: PathBuf) {
+        self.settings_open = false; // abrir un archivo vuelve al editor
+        if let Some(i) = self.docs.iter().position(|d| d.path == path) {
+            self.active = i;
+            return;
+        }
+        match fs::read_to_string(&path) {
+            Ok(raw) => {
+                let (text, crlf) = from_disk(raw);
+                let mtime = mtime(&path);
+                self.docs.push(Doc { path, text, crlf, dirty: false, preview: false, cursor: 0, goto: None, caret: None, reveal: None, select: None, sel: (0, 0), changed: false, mtime, conflict: false });
+                self.active = self.docs.len() - 1;
+            }
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                error(&format!("{} no es texto UTF-8 (¿archivo binario?).", path.display()))
+            }
+            Err(e) => error(&format!("No se pudo abrir {}: {e}", path.display())),
+        }
+    }
+
+    fn save_active(&mut self) {
+        if let Some(d) = self.docs.get_mut(self.active) {
+            match d.save() {
+                Ok(()) => self.toasts.add(format!("Guardado {}", d.name())),
+                Err(e) => error(&format!("No se pudo guardar {}: {e}", d.path.display())),
+            }
+        }
+        self.git_refresh();
+    }
+
+    /// Pregunta qué hacer con cambios sin guardar. `true` = se puede cerrar.
+    fn confirm_discard(&mut self, i: usize) -> bool {
+        let d = &mut self.docs[i];
+        if !d.dirty {
+            return true;
+        }
+        let answer = MessageDialog::new()
+            .set_title("Forja")
+            .set_description(format!("¿Guardar los cambios de {}?", d.name()))
+            .set_buttons(MessageButtons::YesNoCancel)
+            .show();
+        match answer {
+            MessageDialogResult::Yes => match d.save() {
+                Ok(()) => true,
+                Err(e) => {
+                    error(&format!("No se pudo guardar {}: {e}", d.path.display()));
+                    false
+                }
+            },
+            MessageDialogResult::No => true,
+            _ => false,
+        }
+    }
+
+    fn close(&mut self, i: usize) {
+        if self.confirm_discard(i) {
+            let d = self.docs.remove(i);
+            self.split = self.split.and_then(|j| if j == i { None } else { Some(if j > i { j - 1 } else { j }) });
+            if let Some(s) = self.lsp.get(&d.path) {
+                s.close(&d.path);
+            }
+            if self.active >= i && self.active > 0 {
+                self.active -= 1;
+            }
+        }
+    }
+
+    fn set_root(&mut self, dir: PathBuf) {
+        self.dirs.clear();
+        self.root = Some(dir);
+        self.search.hits.clear();
+        self.git_refresh();
+    }
+
+    fn open_folder_dialog(&mut self) {
+        if let Some(dir) = FileDialog::new().pick_folder() {
+            self.set_root(dir);
+        }
+    }
+
+    /// Abre un archivo y pone el cursor en esa línea y columna (desde 0, columna en caracteres).
+    fn open_at(&mut self, path: PathBuf, line: usize, col: usize) {
+        self.open(path);
+        if let Some(d) = self.docs.get_mut(self.active) {
+            let start = d.text.split('\n').take(line).map(|l| l.chars().count() + 1).sum::<usize>();
+            d.goto = Some(start + col);
+        }
+    }
+
+    /// Vuelve a leer del disco los archivos abiertos sin cambios (tras un reemplazo, un pull o un cambio de rama).
+    fn reload_clean(&mut self) {
+        for d in self.docs.iter_mut().filter(|d| !d.dirty) {
+            if let Ok(raw) = fs::read_to_string(&d.path) {
+                let (text, crlf) = from_disk(raw);
+                if text != d.text {
+                    (d.text, d.crlf, d.changed) = (text, crlf, true);
+                }
+                d.mtime = mtime(&d.path);
+            }
+        }
+        self.dirs.clear();
+    }
+
+    fn open_file_dialog(&mut self) {
+        if let Some(f) = FileDialog::new().pick_file() {
+            self.open(f);
+        }
+    }
+
+    fn tree(&mut self, ui: &mut egui::Ui, dir: &Path, depth: usize) {
+        let entries = self.dirs.entry(dir.to_path_buf()).or_insert_with(|| read_dir_sorted(dir)).clone();
+        let active = self.docs.get(self.active).map(|d| d.path.clone());
+        for (path, is_dir) in entries {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let open = is_dir && self.expanded.contains(&path);
+            let r = ui.push_id(&path, |ui| parts::tree_row(ui, depth, &path, &name, active.as_ref() == Some(&path), is_dir.then_some(open))).inner;
+            if r.clicked() {
+                if !is_dir {
+                    self.open(path.clone());
+                } else if open {
+                    self.expanded.remove(&path);
+                } else {
+                    self.expanded.insert(path.clone());
+                }
+            }
+            if open {
+                self.tree(ui, &path, depth + 1);
+            }
+        }
+    }
+
+    /// Abre en el servidor LSP los documentos nuevos y le manda los cambios pendientes.
+    fn sync_lsp(&mut self) {
+        self.lsp.folder = self.root.clone();
+        for d in &mut self.docs {
+            if let Some((s, lang)) = self.lsp.server(&d.path) {
+                if !s.is_open(&d.path) {
+                    s.open(&d.path, &lang, &d.text);
+                } else if d.changed {
+                    s.change(&d.path, &d.text);
+                }
+            }
+            d.changed = false;
+        }
+    }
+
+    fn request(&mut self, req: Req) {
+        self.sync_lsp(); // el servidor tiene que ver el texto actual antes de contestar
+        let Some(d) = self.docs.get(self.active) else { return };
+        let pos = forja_lsp::to_lsp(&d.text, d.cursor);
+        let Some(s) = self.lsp.get(&d.path) else { return };
+        match req {
+            Req::Completion => s.completion(&d.path, pos),
+            Req::Definition => s.definition(&d.path, pos),
+            Req::Format => s.formatting(&d.path),
+            Req::Rename(name) => s.rename(&d.path, pos, &name),
+            Req::References => s.references(&d.path, pos),
+        }
+    }
+
+    /// Aplica a cada archivo los cambios de un renombrado: en memoria si está abierto, en disco si no.
+    fn apply_rename(&mut self, changes: Vec<(PathBuf, Vec<forja_lsp::Edit>)>) {
+        let (mut files, mut edits) = (0, 0);
+        for (path, list) in changes.into_iter().filter(|c| !c.1.is_empty()) {
+            edits += list.len();
+            files += 1;
+            if let Some(d) = self.docs.iter_mut().find(|d| d.path == path) {
+                forja_lsp::apply_edits(&mut d.text, &list);
+                (d.dirty, d.changed) = (true, true);
+            } else if let Ok(raw) = fs::read_to_string(&path) {
+                let (mut text, crlf) = from_disk(raw);
+                forja_lsp::apply_edits(&mut text, &list);
+                if let Err(e) = fs::write(&path, to_disk(&text, crlf)) {
+                    error(&format!("No se pudo escribir {}: {e}", path.display()));
+                }
+            }
+        }
+        self.toasts.add(format!("Renombrado: {edits} cambios en {files} archivos"));
+    }
+
+    /// Las referencias van a la lista de resultados de la barra lateral.
+    fn show_references(&mut self, refs: Vec<(PathBuf, forja_lsp::Pos)>) {
+        let hits: Vec<search::Hit> = refs
+            .into_iter()
+            .map(|(path, (l, c))| {
+                let text = match self.docs.iter().find(|d| d.path == path) {
+                    Some(d) => d.text.clone(),
+                    None => fs::read_to_string(&path).unwrap_or_default(),
+                };
+                let line = text.lines().nth(l as usize).unwrap_or("").to_owned();
+                let col = forja_lsp::locate(&line, &[(0, 0)], (0, c)).1;
+                search::Hit { path, line: l as usize, col, text: line.trim().chars().take(200).collect() }
+            })
+            .collect();
+        self.search.msg = format!("{} referencias", hits.len());
+        self.search.hits = hits;
+        (self.side, self.side_open) = (Tab::Search, true);
+    }
+
+    fn handle_lsp(&mut self) {
+        for ev in self.lsp.poll() {
+            match ev {
+                Event::Completion(path, items) => {
+                    let Some(d) = self.docs.get(self.active).filter(|d| d.path == path) else { continue };
+                    if !items.is_empty() {
+                        self.popup = Some(Popup { path, start: word_start(&d.text, d.cursor), items, selected: 0 });
+                    }
+                }
+                Event::Definition(path, pos) => {
+                    self.open(path);
+                    if let Some(d) = self.docs.get_mut(self.active) {
+                        d.goto = Some(forja_lsp::locate(&d.text, &forja_lsp::line_index(&d.text), pos).1);
+                    }
+                }
+                Event::Formatting(path, edits) => {
+                    if let Some(d) = self.docs.iter_mut().find(|d| d.path == path).filter(|_| !edits.is_empty()) {
+                        forja_lsp::apply_edits(&mut d.text, &edits);
+                        d.dirty = true;
+                        d.changed = true;
+                    }
+                }
+                Event::Hover(path, pos, text) => {
+                    if self.hover.path == path {
+                        self.hover.doc = Some((pos, text));
+                    }
+                }
+                Event::Rename(changes) => self.apply_rename(changes),
+                Event::References(refs) => self.show_references(refs),
+                Event::Failed(e) => self.toasts.add(format!("El servidor de lenguaje dice: {e}")),
+            }
+        }
+    }
+
+    /// Lo que se ha escrito desde que se abrió la lista; `None` si el cursor ya salió de esa palabra.
+    fn popup_prefix(&self) -> Option<String> {
+        let p = self.popup.as_ref()?;
+        let d = self.docs.get(self.active).filter(|d| d.path == p.path)?;
+        let pre = d.text.get(byte_of(&d.text, p.start)..byte_of(&d.text, d.cursor.max(p.start)))?;
+        (d.cursor >= p.start && pre.chars().all(is_word)).then(|| pre.to_owned())
+    }
+
+    fn visible_items(&self, prefix: &str) -> Vec<usize> {
+        let pre = prefix.to_lowercase();
+        let items = self.popup.as_ref().map_or(&[][..], |p| &p.items);
+        items.iter().enumerate().filter(|(_, c)| c.label.to_lowercase().starts_with(&pre)).map(|(i, _)| i).take(50).collect()
+    }
+
+    fn accept(&mut self, item: usize) {
+        let Some(p) = self.popup.take() else { return };
+        let Some(d) = self.docs.get_mut(self.active) else { return };
+        let insert = &p.items[item].insert;
+        let (a, b) = (byte_of(&d.text, p.start), byte_of(&d.text, d.cursor));
+        d.text.replace_range(a..b, insert);
+        d.goto = Some(p.start + insert.chars().count());
+        d.dirty = true;
+        d.changed = true;
+    }
+
+    /// Con la lista abierta, flechas/Intro/Tab/Esc son para ella y no llegan al editor.
+    fn popup_keys(&mut self, ctx: &egui::Context) {
+        let Some(prefix) = self.popup_prefix() else {
+            self.popup = None;
+            return;
+        };
+        let visible = self.visible_items(&prefix);
+        if visible.is_empty() {
+            self.popup = None;
+            return;
+        }
+        let key = |k| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
+        let p = self.popup.as_mut().unwrap();
+        p.selected = p.selected.min(visible.len() - 1);
+        if key(egui::Key::ArrowDown) { p.selected = (p.selected + 1) % visible.len() }
+        if key(egui::Key::ArrowUp) { p.selected = (p.selected + visible.len() - 1) % visible.len() }
+        if key(egui::Key::Escape) {
+            self.popup = None;
+        } else if key(egui::Key::Enter) || key(egui::Key::Tab) {
+            let i = visible[p.selected];
+            self.accept(i);
+        }
+    }
+
+    /// Lanza un comando en la carpeta del proyecto (o la del archivo activo) y lo muestra en el panel.
+    fn run(&mut self, title: &str, cmd: &str) {
+        let active_dir = self.docs.get(self.active).and_then(|d| d.path.parent()).map(Path::to_path_buf);
+        let cwd = self.root.clone().or(active_dir).unwrap_or_else(|| ".".into());
+        match forja_tasks::Proc::spawn(title, cmd, &cwd, self.lsp.wake.clone()) {
+            Ok(p) => {
+                self.procs.push(p);
+                self.term = self.procs.len() - 1;
+                self.term_open = true;
+            }
+            Err(e) => error(&format!("No se pudo lanzar {cmd}: {e}")),
+        }
+    }
+
+    /// Una entrada `flutter run` por dispositivo; la lista se busca en segundo plano la primera vez.
+    fn flutter_run_menu(&mut self, ui: &mut egui::Ui, root: &Path) {
+        if self.devices.as_ref().is_none_or(|(r, _)| r != root) {
+            let slot = Arc::new(Mutex::new(None));
+            let (s, r, wake) = (slot.clone(), root.to_path_buf(), self.lsp.wake.clone());
+            std::thread::spawn(move || {
+                *s.lock().unwrap() = Some(forja_tasks::flutter_devices(&r));
+                wake();
+            });
+            self.devices = Some((root.to_path_buf(), slot));
+        }
+        let list = self.devices.as_ref().unwrap().1.lock().unwrap().clone();
+        match list {
+            None => {
+                ui.weak("flutter run: buscando dispositivos…");
+            }
+            Some(v) if v.is_empty() => {
+                ui.weak("flutter run: no hay dispositivos (conecta un móvil o abre un emulador)");
+            }
+            Some(v) => {
+                for (name, id) in v {
+                    if ui.button(format!("{}  flutter run en {name}", ph::PLAY)).clicked() {
+                        self.run(&format!("flutter run ({name})"), &format!("flutter run -d {id}"));
+                    }
+                }
+            }
+        }
+        if ui.button("Volver a buscar dispositivos").clicked() {
+            self.devices = None;
+        }
+        ui.separator();
+    }
+
+    fn new_terminal(&mut self) {
+        self.run("Terminal", "powershell -NoLogo -NoProfile -Command -");
+        // PowerShell 5.1 no hace caso a chcp para su salida: hay que decírselo.
+        if let Some(p) = self.procs.last_mut() {
+            p.send("[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n");
+        }
+    }
+
+    fn terminal_panel(&mut self, ui: &mut egui::Ui) {
+        let mut close = None;
+        let mut new_term = false;
+        let mut open_ref = None;
+        ui.horizontal(|ui| {
+            for (i, p) in self.procs.iter().enumerate() {
+                let title = if p.running() { format!("* {}", p.title) } else { p.title.clone() };
+                if ui.selectable_label(i == self.term, title).clicked() { self.term = i }
+                if parts::icon_button(ui, ph::X, "Cerrar (para el proceso)").clicked() { close = Some(i) }
+                ui.separator();
+            }
+            if parts::icon_button(ui, ph::PLUS, "Nueva terminal").clicked() { new_term = true }
+        });
+        if let Some(p) = self.procs.get_mut(self.term) {
+            ui.horizontal(|ui| {
+                if p.running() {
+                    if p.title.starts_with("flutter run") {
+                        if ui.button(format!("{} Hot reload (r)", ph::LIGHTNING)).clicked() { p.send("r\n") }
+                        if ui.button(format!("{} Hot restart (R)", ph::ARROWS_CLOCKWISE)).clicked() { p.send("R\n") }
+                    }
+                    if ui.button(format!("{} Parar", ph::STOP)).clicked() { p.kill() }
+                } else {
+                    ui.weak(format!("Terminado (código {})", p.exit.unwrap_or(-1)));
+                }
+            });
+            let partial = p.partial();
+            let total = p.lines.len() + partial.is_some() as usize;
+            let row = ui.text_style_height(&egui::TextStyle::Name(look::TERMINAL.into())) + ui.spacing().item_spacing.y;
+            egui::ScrollArea::both()
+                .id_salt(("salida", self.term))
+                .stick_to_bottom(true)
+                .auto_shrink(false)
+                .max_height((ui.available_height() - 30.0).max(40.0))
+                .show_rows(ui, row, total, |ui, rows| {
+                    for i in rows {
+                        let line = p.lines.get(i).or(partial.as_ref()).map_or("", |s| s.as_str());
+                        let text = egui::RichText::new(line).text_style(egui::TextStyle::Name(look::TERMINAL.into()));
+                        match forja_tasks::file_ref(line) {
+                            Some((f, l, c)) => {
+                                // Sin ajuste de línea: `show_rows` cuenta una fila por línea.
+                                let link = egui::Label::new(text.underline().color(ui.visuals().hyperlink_color))
+                                    .wrap_mode(egui::TextWrapMode::Extend)
+                                    .sense(egui::Sense::click());
+                                if ui.add(link).on_hover_text("Abrir en el editor").clicked() {
+                                    open_ref = Some((p.cwd.join(f), l, c));
+                                }
+                            }
+                            None => {
+                                ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
+                            }
+                        }
+                    }
+                });
+            let input = egui::TextEdit::singleline(&mut self.term_input)
+                .font(egui::TextStyle::Name(look::TERMINAL.into()))
+                .desired_width(f32::INFINITY)
+                .hint_text("Escribe un comando o una respuesta y pulsa Intro");
+            let r = ui.add_enabled(p.running(), input);
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                let line = std::mem::take(&mut self.term_input);
+                p.send(&format!("{line}\n"));
+                p.lines.push(format!("> {line}"));
+                r.request_focus();
+            }
+        }
+        if let Some(i) = close {
+            self.procs.remove(i); // al soltarlo se mata el proceso
+            self.term = self.term.min(self.procs.len().saturating_sub(1));
+        }
+        if new_term {
+            self.new_terminal();
+        }
+        if let Some((path, l, c)) = open_ref {
+            self.open_at(path, l.saturating_sub(1) as usize, c.saturating_sub(1) as usize);
+        }
+    }
+
+    fn chat_send(&mut self) {
+        let text = std::mem::take(&mut self.chat.input);
+        if text.trim().is_empty() || self.chat.busy {
+            return;
+        }
+        let Some((prov, model)) = self.chat.model.clone() else { return };
+        let Some(provider) = self.settings.providers.iter().find(|p| p.name == prov).cloned() else { return };
+        // La conversación vive en el formato de cada API: otro proveedor empieza otra.
+        if self.chat.agent.as_ref().is_some_and(|a| a.provider != prov) {
+            self.chat.agent = None;
+            self.chat.msgs.push((Who::Note, format!("Nueva conversación con {prov}")));
+        }
+        if self.chat.agent.is_none() {
+            let root = self.root.clone().or_else(|| self.docs.get(self.active).map(|d| forja_lsp::project_root(&d.path, None)));
+            let key = forja_agent::key::load(&prov);
+            match forja_agent::Agent::start(&provider, key, root.unwrap_or_else(|| ".".into()), self.lsp.wake.clone()) {
+                Ok(a) => self.chat.agent = Some(a),
+                Err(e) => return self.chat.msgs.push((Who::Note, format!("Error: {e}"))),
+            }
+        }
+        // El archivo abierto va como contexto solo si se pide: cuesta tokens.
+        let mut prompt = text.clone();
+        if let Some(d) = self.docs.get(self.active).filter(|_| self.chat.with_file) {
+            prompt = format!("Archivo abierto: {}\n```\n{}\n```\n\n{text}", d.path.display(), d.text);
+        }
+        self.chat.msgs.push((Who::User, text));
+        self.chat.busy = true;
+        self.chat.agent.as_ref().unwrap().send(prompt, &model);
+    }
+
+    fn chat_events(&mut self) {
+        let Some(a) = &self.chat.agent else { return };
+        let events: Vec<_> = a.rx.try_iter().collect();
+        for ev in events {
+            match ev {
+                forja_agent::Event::Text(t) => match self.chat.msgs.last_mut() {
+                    Some((Who::Model, m)) => m.push_str(&t),
+                    _ => self.chat.msgs.push((Who::Model, t)),
+                },
+                forja_agent::Event::Note(n) => self.chat.msgs.push((Who::Note, n)),
+                forja_agent::Event::Ask { what, reply } => self.chat.ask = Some((what, reply)),
+                forja_agent::Event::Wrote(path) => {
+                    if let Some(d) = self.docs.iter_mut().find(|d| d.path == path) {
+                        if d.dirty {
+                            let msg = format!("{} tenía cambios sin guardar: no lo recargo", d.name());
+                            self.chat.msgs.push((Who::Note, msg));
+                        } else if let Ok(raw) = fs::read_to_string(&path) {
+                            (d.text, d.crlf) = from_disk(raw);
+                            d.changed = true;
+                            d.mtime = mtime(&path);
+                        }
+                    }
+                    self.dirs.clear();
+                }
+                forja_agent::Event::Done(u) => (self.chat.busy, self.chat.usage) = (false, u),
+                forja_agent::Event::Error(e) => {
+                    self.chat.busy = false;
+                    self.chat.msgs.push((Who::Note, format!("Error: {e}")));
+                }
+            }
+        }
+    }
+
+    fn chat_panel(&mut self, ui: &mut egui::Ui) {
+        if self.settings.providers.is_empty() {
+            ui.label("Añade un proveedor de IA con tu API key (Anthropic, OpenAI, Gemini, Mistral, Ollama…) para usar el chat.");
+            if ui.button("Añadir proveedor").clicked() {
+                self.exec(Cmd::Models);
+            }
+            return;
+        }
+        let c = &mut self.chat;
+        let mut open_models = false;
+        let mut close = false;
+        parts::header(ui, ph::CHAT_CIRCLE_DOTS, "Chat", |ui| {
+            close = parts::icon_button(ui, ph::X, "Cerrar el chat (Ctrl+L)").clicked();
+            if parts::icon_button(ui, ph::KEY, "Modelos y API keys").clicked() {
+                open_models = true;
+            }
+            if parts::icon_button(ui, ph::PLUS, "Nueva conversación").clicked() && !c.busy {
+                (c.agent, c.msgs, c.usage) = (None, Vec::new(), String::new());
+            }
+        });
+        c.open &= !close;
+        ui.horizontal(|ui| {
+            let shown = c.model.as_ref().map_or("Elige un modelo".to_owned(), |(p, m)| format!("{p} · {m}"));
+            egui::ComboBox::from_id_salt("modelo").width(230.0).selected_text(shown).show_ui(ui, |ui| {
+                for p in &self.settings.providers {
+                    ui.strong(&p.name);
+                    if p.models.is_empty() {
+                        ui.weak("  sin modelos: cárgalos en Ajustes");
+                    }
+                    for m in &p.models {
+                        ui.selectable_value(&mut c.model, Some((p.name.clone(), m.clone())), format!("  {m}"));
+                    }
+                }
+            });
+        });
+        if open_models {
+            self.exec(Cmd::Models);
+        }
+        let c = &mut self.chat;
+        ui.checkbox(&mut c.with_file, "Incluir el archivo abierto");
+        let bottom = 110.0 + if c.ask.is_some() { 220.0 } else { 0.0 };
+        egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).max_height(ui.available_height() - bottom).show(ui, |ui| {
+            for (who, text) in &c.msgs {
+                match who {
+                    Who::User => {
+                        egui::Frame::group(ui.style()).show(ui, |ui| ui.label(text));
+                    }
+                    Who::Model => {
+                        egui_commonmark::CommonMarkViewer::new().show(ui, &mut self.md, text);
+                    }
+                    Who::Note => {
+                        ui.weak(text);
+                    }
+                }
+            }
+            if c.busy {
+                ui.spinner();
+            }
+        });
+        if let Some((what, _)) = &c.ask {
+            let mut answer = None;
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("permiso").max_height(160.0).show(ui, |ui| {
+                    ui.label(egui::RichText::new(what).monospace());
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Permitir").clicked() { answer = Some(true) }
+                    if ui.button("Rechazar").clicked() { answer = Some(false) }
+                });
+            });
+            if let Some(ok) = answer {
+                let (_, reply) = c.ask.take().unwrap();
+                let _ = reply.send(ok);
+            }
+        }
+        ui.weak(&c.usage);
+        let input = egui::TextEdit::multiline(&mut c.input).desired_rows(3).desired_width(f32::INFINITY).hint_text("Pregunta al modelo (Ctrl+Intro envía)");
+        let r = ui.add(input);
+        let ctrl_enter = r.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
+        let mut send = ctrl_enter;
+        ui.horizontal(|ui| {
+            if c.busy {
+                if ui.button(format!("{} Parar", ph::STOP)).clicked() {
+                    if let Some(a) = &c.agent { a.stop.store(true, std::sync::atomic::Ordering::Relaxed) }
+                }
+            } else if ui.add_enabled(c.model.is_some(), egui::Button::new(format!("{} Enviar", ph::PAPER_PLANE_RIGHT))).on_disabled_hover_text("Elige antes un modelo").clicked() {
+                send = true;
+            }
+        });
+        if send {
+            self.chat_send();
+        }
+    }
+
+    /// Documentación al dejar el ratón medio segundo sobre una palabra; desaparece al moverlo fuera.
+    fn hover_ui(&mut self, ctx: &egui::Context, hovered: Option<usize>) {
+        let (Some(ch), Some(d)) = (hovered, self.docs.get(self.active)) else {
+            self.hover = Hover::default();
+            return;
+        };
+        let now = ctx.input(|i| i.time);
+        let h = &mut self.hover;
+        // Misma palabra que antes: se mantiene; otra: vuelve a empezar la espera.
+        let same_word = h.path == d.path && {
+            let (a, b) = (h.ch.min(ch), h.ch.max(ch));
+            d.text.chars().skip(a).take(b - a + 1).all(is_word)
+        };
+        if !same_word {
+            *h = Hover { path: d.path.clone(), ch, since: now, asked: false, doc: None };
+        }
+        if !h.asked {
+            if now - h.since < 0.45 {
+                ctx.request_repaint_after(std::time::Duration::from_millis(460));
+                return;
+            }
+            h.asked = true;
+            let (pos, path) = (forja_lsp::to_lsp(&d.text, ch), d.path.clone());
+            self.sync_lsp();
+            if let Some(s) = self.lsp.get(&path) {
+                s.hover(&path, pos);
+            }
+            return;
+        }
+        let Some((_, text)) = &self.hover.doc else { return };
+        let Some(p) = ctx.pointer_hover_pos() else { return };
+        egui::Area::new(egui::Id::unique("documentacion"))
+            .fixed_pos(p + egui::vec2(12.0, 16.0))
+            .order(egui::Order::Tooltip)
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_max_width(560.0);
+                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        egui_commonmark::CommonMarkViewer::new().show(ui, &mut self.md, text);
+                    });
+                });
+            });
+    }
+
+    /// F2: abre el cuadro con el nombre actual del símbolo seleccionado para cambiarlo.
+    fn start_rename(&mut self) {
+        let Some(d) = self.docs.get(self.active) else { return };
+        let start = word_start(&d.text, d.cursor);
+        let word: String = d.text.chars().skip(start).take_while(|&c| is_word(c)).collect();
+        if !word.is_empty() {
+            self.palette = Some(Palette::new(Mode::Rename, word));
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::{Key, KeyboardShortcut as K, Modifiers as M};
+        let pressed = |k| ctx.input_mut(|i| i.consume_shortcut(&k));
+        // Con Mayús antes que sin ella: Ctrl+O también acepta Ctrl+Mayús+O.
+        let cs = M::COMMAND | M::SHIFT;
+        if pressed(K::new(cs, Key::P)) { self.palette = Some(Palette::new(Mode::Commands, String::new())) }
+        if pressed(K::new(M::COMMAND, Key::G)) { self.palette = Some(Palette::new(Mode::Line, String::new())) }
+        if pressed(K::new(M::COMMAND, Key::F)) { self.exec(Cmd::Find(false)) }
+        if pressed(K::new(M::COMMAND, Key::H)) { self.exec(Cmd::Find(true)) }
+        if pressed(K::new(M::COMMAND, Key::Backslash)) { self.exec(Cmd::Split) }
+        if pressed(K::new(M::SHIFT, Key::F12)) { self.exec(Cmd::References) }
+        if pressed(K::new(M::NONE, Key::F2)) { self.start_rename() }
+        if pressed(K::new(M::COMMAND, Key::P)) { self.exec(Cmd::GoToFile) }
+        if pressed(K::new(cs, Key::F)) { self.exec(Cmd::Show(Tab::Search)) }
+        if pressed(K::new(cs, Key::G)) { self.exec(Cmd::Show(Tab::Git)) }
+        if pressed(K::new(cs, Key::E)) { self.exec(Cmd::Show(Tab::Files)) }
+        if pressed(K::new(M::COMMAND, Key::B)) { self.exec(Cmd::Sidebar) }
+        if pressed(K::new(M::COMMAND, Key::Comma)) { self.exec(Cmd::Look) }
+        if pressed(K::new(cs, Key::O)) { self.open_folder_dialog() }
+        if pressed(K::new(M::COMMAND, Key::O)) { self.open_file_dialog() }
+        if pressed(K::new(M::COMMAND, Key::S)) { self.save_active() }
+        if pressed(K::new(M::COMMAND, Key::W)) && !self.docs.is_empty() { self.close(self.active) }
+        if pressed(K::new(M::COMMAND, Key::Space)) { self.request(Req::Completion) }
+        if pressed(K::new(M::NONE, Key::F12)) { self.request(Req::Definition) }
+        if pressed(K::new(M::SHIFT | M::ALT, Key::F)) { self.request(Req::Format) }
+        if pressed(K::new(M::COMMAND, Key::L)) { self.chat.open = !self.chat.open }
+        if pressed(K::new(M::COMMAND, Key::J)) {
+            self.term_open = !self.term_open;
+            if self.term_open && self.procs.is_empty() { self.new_terminal() }
+        }
+    }
+}
+
+/// Hito 7: paleta de comandos, barra lateral (buscar, git), ajustes.
+impl App {
+    fn git_refresh(&mut self) {
+        let Some(root) = &self.root else { return };
+        let st = git::status(root);
+        if let Ok(s) = &st {
+            let present: HashSet<_> = s.files.iter().map(|(_, p)| p.clone()).collect();
+            self.git.checked.retain(|p| present.contains(p));
+            self.git.branches = git::branches(root);
+        }
+        self.git.status = Some(st);
+    }
+
+    fn project_dir(&self) -> Option<PathBuf> {
+        self.root.clone().or_else(|| self.docs.get(self.active).map(|d| forja_lsp::project_root(&d.path, None)))
+    }
+
+    fn exec(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::OpenFolder => self.open_folder_dialog(),
+            Cmd::OpenFile => self.open_file_dialog(),
+            Cmd::Save => self.save_active(),
+            Cmd::Close => {
+                if !self.docs.is_empty() {
+                    self.close(self.active)
+                }
+            }
+            Cmd::Complete => self.request(Req::Completion),
+            Cmd::Definition => self.request(Req::Definition),
+            Cmd::Format => self.request(Req::Format),
+            Cmd::Chat => self.chat.open = !self.chat.open,
+            Cmd::Terminal => {
+                self.term_open = !self.term_open;
+                if self.term_open && self.procs.is_empty() {
+                    self.new_terminal()
+                }
+            }
+            Cmd::NewTerminal => self.new_terminal(),
+            Cmd::Sidebar => self.side_open = !self.side_open,
+            Cmd::Show(tab) => {
+                // Pulsar otra vez el atajo de la pestaña abierta cierra la barra.
+                self.side_open = !(self.side_open && self.side == tab);
+                self.side = tab;
+                if tab == Tab::Git && self.side_open {
+                    self.git_refresh();
+                }
+                self.search.focus = tab == Tab::Search;
+            }
+            Cmd::GoToFile => {
+                self.files = self.project_dir().map(|r| search::files(&r)).unwrap_or_default();
+                self.palette = Some(Palette::new(Mode::Files, String::new()));
+            }
+            // La página de Apariencia se crea al dibujarse, con el modo (claro u oscuro) que se esté viendo.
+            Cmd::Look => (self.settings_open, self.page) = (true, None),
+            Cmd::Models => (self.settings_open, self.page) = (true, Some(Page::Models(ModelsPage::default()))),
+            Cmd::Pull => {
+                self.run("git pull", "git pull");
+                self.pulling = true;
+            }
+            Cmd::Push => self.run("git push", "git push"),
+            Cmd::Task(name, cmd) => self.run(&name, &cmd),
+            Cmd::Open(path) => self.open(path),
+            // Desde la paleta, «Ir a línea» abre el cuadro para escribir el número.
+            Cmd::Line(usize::MAX, _) => self.palette = Some(Palette::new(Mode::Line, String::new())),
+            Cmd::Line(l, c) => {
+                if let Some(d) = self.docs.get_mut(self.active) {
+                    let start = d.text.split('\n').take(l).map(|x| x.chars().count() + 1).sum::<usize>();
+                    let len = d.text.split('\n').nth(l).map_or(0, |x| x.chars().count());
+                    d.goto = Some(start.min(d.text.chars().count()) + c.min(len));
+                }
+            }
+            Cmd::Rename(name) => self.request(Req::Rename(name)),
+            Cmd::References => self.request(Req::References),
+            Cmd::Split => self.split = if self.split.is_some() { None } else { Some(self.active) },
+            Cmd::Find(replace) => {
+                let f = self.find.get_or_insert_with(Find::default);
+                f.replace |= replace;
+                f.focus = true;
+            }
+        }
+    }
+
+    /// Todas las órdenes de Forja con su atajo, para la paleta (Ctrl+Mayús+P).
+    fn commands(&self) -> Vec<(String, &'static str, Cmd)> {
+        let mut v: Vec<(String, &str, Cmd)> = [
+            (ph::FOLDER_OPEN, "Abrir carpeta", "Ctrl+Mayús+O", Cmd::OpenFolder),
+            (ph::FILE_PLUS, "Abrir archivo", "Ctrl+O", Cmd::OpenFile),
+            (ph::FILES, "Ir a archivo", "Ctrl+P", Cmd::GoToFile),
+            (ph::FLOPPY_DISK, "Guardar", "Ctrl+S", Cmd::Save),
+            (ph::X, "Cerrar pestaña", "Ctrl+W", Cmd::Close),
+            (ph::BRACKETS_CURLY, "Autocompletar", "Ctrl+Espacio", Cmd::Complete),
+            (ph::CROSSHAIR, "Ir a definición", "F12", Cmd::Definition),
+            (ph::LIST_MAGNIFYING_GLASS, "Buscar referencias", "Mayús+F12", Cmd::References),
+            (ph::TEXT_ALIGN_LEFT, "Formatear documento", "Mayús+Alt+F", Cmd::Format),
+            (ph::MAGNIFYING_GLASS, "Buscar en el archivo", "Ctrl+F", Cmd::Find(false)),
+            (ph::SWAP, "Reemplazar en el archivo", "Ctrl+H", Cmd::Find(true)),
+            (ph::ARROW_RIGHT, "Ir a línea", "Ctrl+G", Cmd::Line(usize::MAX, 0)),
+            (ph::COLUMNS, "Dividir el editor", "Ctrl+\\", Cmd::Split),
+            (ph::CHAT_CIRCLE_DOTS, "Mostrar/ocultar chat", "Ctrl+L", Cmd::Chat),
+            (ph::TERMINAL_WINDOW, "Mostrar/ocultar terminal", "Ctrl+J", Cmd::Terminal),
+            (ph::PLUS, "Nueva terminal", "", Cmd::NewTerminal),
+            (ph::SWAP, "Mostrar/ocultar barra lateral", "Ctrl+B", Cmd::Sidebar),
+            (ph::FILES, "Explorador", "Ctrl+Mayús+E", Cmd::Show(Tab::Files)),
+            (ph::MAGNIFYING_GLASS, "Buscar en el proyecto", "Ctrl+Mayús+F", Cmd::Show(Tab::Search)),
+            (ph::GIT_BRANCH, "Git: cambios y commit", "Ctrl+Mayús+G", Cmd::Show(Tab::Git)),
+            (ph::ARROW_DOWN, "Git: pull", "", Cmd::Pull),
+            (ph::ARROW_UP, "Git: push", "", Cmd::Push),
+            (ph::PALETTE, "Ajustes: apariencia", "Ctrl+,", Cmd::Look),
+            (ph::KEY, "Ajustes: modelos y API keys", "", Cmd::Models),
+        ]
+        .into_iter()
+        .map(|(i, n, k, c)| (format!("{i}  {n}"), k, c))
+        .collect();
+        for (name, cmd) in self.root.as_deref().map(forja_tasks::detect).unwrap_or_default() {
+            v.push((format!("{}  Tarea: {name}", ph::PLAY), "", Cmd::Task(name, cmd)));
+        }
+        v
+    }
+
+    fn palette_ui(&mut self, ctx: &egui::Context) {
+        if self.palette.is_none() {
+            return;
+        }
+        let (root, commands) = (self.project_dir().unwrap_or_default(), self.commands());
+        let p = self.palette.as_mut().unwrap();
+        let key = |k| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
+        let (down, up, enter, esc) = (key(egui::Key::ArrowDown), key(egui::Key::ArrowUp), key(egui::Key::Enter), key(egui::Key::Escape));
+        let items: Vec<(String, String, Cmd)> = if p.mode == Mode::Rename {
+            let name = p.query.trim();
+            if name.is_empty() { Vec::new() } else { vec![(format!("{}  Renombrar a «{name}» en todo el proyecto", ph::PENCIL_SIMPLE), "Intro".into(), Cmd::Rename(name.to_owned()))] }
+        } else if p.mode == Mode::Line {
+            // «120» o «120:8» (línea y columna, desde 1).
+            let mut nums = p.query.split([':', ',']).map(|n| n.trim().parse::<usize>().ok());
+            match (nums.next().flatten(), nums.next().flatten()) {
+                (Some(l), c) if l > 0 => vec![(format!("{}  Ir a la línea {l}", ph::ARROW_RIGHT), String::new(), Cmd::Line(l - 1, c.unwrap_or(1).saturating_sub(1)))],
+                _ => Vec::new(),
+            }
+        } else if p.mode == Mode::Files {
+            let mut scored: Vec<_> = self
+                .files
+                .iter()
+                .filter_map(|f| {
+                    let rel = f.strip_prefix(&root).unwrap_or(f).display().to_string();
+                    search::fuzzy(&rel, &p.query).map(|s| (s, rel, f))
+                })
+                .collect();
+            scored.sort_by_key(|(s, ..)| -s);
+            scored.into_iter().take(60).map(|(_, rel, f)| (rel, String::new(), Cmd::Open(f.clone()))).collect()
+        } else {
+            let q = p.query.to_lowercase();
+            commands
+                .into_iter()
+                .filter(|(n, ..)| q.split_whitespace().all(|w| n.to_lowercase().contains(w)))
+                .map(|(n, k, c)| (n, k.to_owned(), c))
+                .collect()
+        };
+        if items.is_empty() {
+            p.selected = 0;
+        } else {
+            p.selected = p.selected.min(items.len() - 1);
+            if down { p.selected = (p.selected + 1) % items.len() }
+            if up { p.selected = (p.selected + items.len() - 1) % items.len() }
+        }
+        let mut run = enter.then(|| items.get(p.selected).map(|i| i.2.clone())).flatten();
+        let mut close = esc || run.is_some();
+        let width = (ctx.content_rect().width() * 0.5).clamp(360.0, 700.0);
+        egui::Area::new(egui::Id::unique("paleta"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 40.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_width(width);
+                    let hint = match p.mode {
+                        Mode::Files => "Nombre del archivo",
+                        Mode::Line => "Número de línea (y :columna)",
+                        Mode::Rename => "Nombre nuevo",
+                        Mode::Commands => "Escribe una orden",
+                    };
+                    let out = egui::TextEdit::singleline(&mut p.query).hint_text(hint).desired_width(f32::INFINITY).show(ui);
+                    if std::mem::take(&mut p.select_all) {
+                        let mut st = out.state.clone();
+                        st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(p.query.chars().count()))));
+                        st.store(ui.ctx(), out.response.response.id);
+                    }
+                    let r = out.response.response;
+                    r.request_focus();
+                    if r.changed() {
+                        p.selected = 0;
+                    }
+                    egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                        for (n, (name, keys, cmd)) in items.iter().enumerate() {
+                            let r = ui.horizontal(|ui| {
+                                let r = ui.selectable_label(n == p.selected, name);
+                                if !keys.is_empty() {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.add_space(14.0); // sitio para la barra de desplazamiento
+                                        ui.weak(keys)
+                                    });
+                                }
+                                r
+                            });
+                            if n == p.selected && (up || down) {
+                                r.inner.scroll_to_me(None);
+                            }
+                            if r.inner.clicked() {
+                                run = Some(cmd.clone());
+                                close = true;
+                            }
+                        }
+                        if items.is_empty() {
+                            ui.weak(match p.mode {
+                                Mode::Files if self.files.is_empty() => "Abre una carpeta para buscar archivos",
+                                Mode::Line => "Escribe un número de línea",
+                                Mode::Rename => "Escribe el nombre nuevo",
+                                _ => "Nada coincide",
+                            });
+                        }
+                    });
+                });
+            });
+        if close {
+            self.palette = None;
+        }
+        if let Some(c) = run {
+            self.exec(c);
+        }
+    }
+
+    fn search_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(root) = self.project_dir() else {
+            ui.weak("Abre una carpeta para buscar en ella.");
+            return;
+        };
+        let s = &mut self.search;
+        let r = ui.add(egui::TextEdit::singleline(&mut s.query).hint_text(format!("{} Buscar (Intro)", ph::MAGNIFYING_GLASS)).desired_width(f32::INFINITY));
+        if std::mem::take(&mut s.focus) {
+            r.request_focus();
+        }
+        let mut go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        ui.horizontal(|ui| {
+            ui.toggle_value(&mut s.case, "Aa").on_hover_text("Distinguir mayúsculas");
+            ui.toggle_value(&mut s.word, "Palabra").on_hover_text("Solo palabras completas");
+            ui.toggle_value(&mut s.regex, ".*").on_hover_text("Expresión regular");
+            go |= parts::icon_button(ui, ph::MAGNIFYING_GLASS, "Buscar").clicked();
+        });
+        ui.add(egui::TextEdit::singleline(&mut s.replace).hint_text("Reemplazar por").desired_width(f32::INFINITY));
+        let mut replace = false;
+        ui.horizontal(|ui| {
+            replace = ui.add_enabled(!s.hits.is_empty(), egui::Button::new("Reemplazar todo")).clicked();
+            ui.weak(&s.msg);
+        });
+        let re = || search::pattern(&s.query, s.case, s.word, s.regex);
+        if go && !s.query.is_empty() {
+            match re() {
+                Ok(re) => {
+                    s.hits = search::find(&root, &re);
+                    let files = s.hits.iter().map(|h| &h.path).collect::<HashSet<_>>().len();
+                    s.msg = format!("{} resultados en {files} archivos", s.hits.len());
+                }
+                Err(e) => s.msg = format!("Expresión no válida: {e}"),
+            }
+        }
+        if replace {
+            self.replace_all(&root);
+            return;
+        }
+        ui.separator();
+        let s = &self.search;
+        let row = ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y;
+        let mut open = None;
+        egui::ScrollArea::both().id_salt("resultados").auto_shrink(false).show_rows(ui, row, s.hits.len(), |ui, rows| {
+            for h in &s.hits[rows] {
+                let name = h.path.file_name().unwrap_or_default().to_string_lossy();
+                let (icon, color) = parts::file_icon(&h.path, ui.visuals().dark_mode);
+                let mut job = egui::text::LayoutJob::default();
+                let fam = egui::FontId::new(ui.style().text_styles[&egui::TextStyle::Body].size, egui::FontFamily::Name(look::FILE_ICONS.into()));
+                job.append(&format!("{icon} "), 0.0, egui::TextFormat::simple(fam, color));
+                let body = egui::TextStyle::Body.resolve(ui.style());
+                job.append(&format!("{name}:{}  ", h.line + 1), 0.0, egui::TextFormat::simple(body.clone(), ui.visuals().weak_text_color()));
+                job.append(&h.text, 0.0, egui::TextFormat::simple(body, ui.visuals().text_color()));
+                let text = job;
+                let label = egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend).sense(egui::Sense::click());
+                if ui.add(label).on_hover_text(h.path.display().to_string()).clicked() {
+                    open = Some((h.path.clone(), h.line, h.col));
+                }
+            }
+        });
+        if let Some((p, l, c)) = open {
+            self.open_at(p, l, c);
+        }
+    }
+
+    fn replace_all(&mut self, root: &Path) {
+        let s = &self.search;
+        let Ok(re) = search::pattern(&s.query, s.case, s.word, s.regex) else { return };
+        let mut files: Vec<PathBuf> = s.hits.iter().map(|h| h.path.clone()).collect();
+        files.dedup();
+        // Un archivo con cambios sin guardar se saltaría al reemplazar en disco: mejor avisar y no tocarlo.
+        let dirty: Vec<_> = self.docs.iter().filter(|d| d.dirty && files.contains(&d.path)).map(|d| d.name()).collect();
+        if !dirty.is_empty() {
+            return error(&format!("Guarda antes estos archivos: {}", dirty.join(", ")));
+        }
+        let ask = format!("¿Reemplazar {} coincidencias en {} archivos por «{}»? No se puede deshacer.", s.hits.len(), files.len(), s.replace);
+        if MessageDialog::new().set_title("Forja").set_description(ask).set_buttons(MessageButtons::YesNo).show() != MessageDialogResult::Yes {
+            return;
+        }
+        let with = if s.regex { s.replace.clone() } else { s.replace.replace('$', "$$") };
+        match search::replace(&files, &re, &with) {
+            Ok(n) => {
+                self.search.hits.clear();
+                self.search.msg = format!("{n} reemplazos hechos");
+                self.toasts.add(format!("{n} reemplazos hechos"));
+            }
+            Err(e) => error(&format!("No se pudo reemplazar: {e}")),
+        }
+        self.reload_clean();
+        let _ = root;
+    }
+
+    fn git_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(root) = self.root.clone() else {
+            ui.weak("Abre una carpeta para usar git.");
+            return;
+        };
+        if self.git.status.is_none() {
+            self.git_refresh();
+        }
+        let mut refresh = false;
+        let mut run = None;
+        let g = &mut self.git;
+        match g.status.as_ref().unwrap() {
+            Err(e) => {
+                if e.contains("not a git repository") {
+                    ui.label("Esta carpeta no es un repositorio git.");
+                    if ui.button("Crear repositorio (git init)").clicked() {
+                        g.note = git::git(&root, &["init"]).unwrap_or_else(|e| e);
+                        refresh = true;
+                    }
+                } else {
+                    ui.colored_label(ui.visuals().error_fg_color, e);
+                }
+            }
+            Ok(st) => {
+                ui.horizontal(|ui| {
+                    ui.label("Rama");
+                    let current = st.branch.split(' ').next().unwrap_or("").to_owned();
+                    let mut pick = current.clone();
+                    egui::ComboBox::from_id_salt("rama").selected_text(&st.branch).show_ui(ui, |ui| {
+                        for b in &g.branches {
+                            ui.selectable_value(&mut pick, b.clone(), b);
+                        }
+                    });
+                    if pick != current {
+                        g.note = git::git(&root, &["switch", &pick]).map(|_| format!("Ahora en {pick}")).unwrap_or_else(|e| e);
+                        refresh = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut g.new_branch).hint_text("Nueva rama").desired_width(140.0));
+                    let name = g.new_branch.trim().to_owned();
+                    if ui.add_enabled(!name.is_empty(), egui::Button::new("Crear")).clicked() {
+                        g.note = git::git(&root, &["switch", "-c", &name]).map(|_| format!("Rama {name} creada")).unwrap_or_else(|e| e);
+                        g.new_branch.clear();
+                        refresh = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.button(format!("{} Pull", ph::ARROW_DOWN)).clicked() { run = Some(Cmd::Pull) }
+                    if ui.button(format!("{} Push", ph::ARROW_UP)).clicked() { run = Some(Cmd::Push) }
+                    if parts::icon_button(ui, ph::ARROWS_CLOCKWISE, "Volver a leer el estado").clicked() { refresh = true }
+                });
+                if !g.note.is_empty() {
+                    ui.weak(&g.note);
+                }
+                ui.separator();
+                if st.files.is_empty() {
+                    ui.weak("Sin cambios.");
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.strong(format!("Cambios ({})", st.files.len()));
+                        if ui.small_button("Marcar todos").clicked() {
+                            g.checked = st.files.iter().map(|(_, p)| p.clone()).collect();
+                        }
+                    });
+                    egui::ScrollArea::vertical().id_salt("cambios").max_height(ui.available_height() - 140.0).show(ui, |ui| {
+                        for (xy, path) in &st.files {
+                            ui.horizontal(|ui| {
+                                let mut on = g.checked.contains(path);
+                                if ui.checkbox(&mut on, "").changed() {
+                                    if on { g.checked.insert(path.clone()) } else { g.checked.remove(path) };
+                                }
+                                let label = egui::Label::new(format!("{xy}  {path}  {}", ph::GIT_DIFF)).sense(egui::Sense::click());
+                                if ui.add(label).on_hover_text("Ver los cambios").clicked() {
+                                    g.diff = Some((path.clone(), git::diff(&root, xy, path)));
+                                }
+                            });
+                        }
+                    });
+                    ui.add(egui::TextEdit::multiline(&mut g.msg).hint_text("Mensaje del commit").desired_rows(2).desired_width(f32::INFINITY));
+                    let n = g.checked.len();
+                    if ui.add_enabled(n > 0 && !g.msg.trim().is_empty(), egui::Button::new(format!("{} Commit ({n} archivos)", ph::GIT_COMMIT))).clicked() {
+                        let files: Vec<_> = g.checked.iter().cloned().collect();
+                        match git::commit(&root, &files, g.msg.trim()) {
+                            Ok(out) => {
+                                g.note = out.lines().next().unwrap_or("Commit hecho").to_owned();
+                                self.toasts.add(format!("Commit hecho ({n} archivos)"));
+                                g.msg.clear();
+                                g.checked.clear();
+                            }
+                            Err(e) => g.note = e,
+                        }
+                        refresh = true;
+                    }
+                }
+            }
+        }
+        if refresh {
+            self.git_refresh();
+            self.reload_clean();
+        }
+        if let Some(c) = run {
+            self.exec(c);
+        }
+    }
+
+    fn diff_window(&mut self, ctx: &egui::Context) {
+        let Some((path, text)) = &self.git.diff else { return };
+        let mut open = true;
+        let (add, del) = (egui::Color32::from_rgb(70, 150, 80), egui::Color32::from_rgb(200, 80, 70));
+        egui::Window::new(format!("Cambios: {path}")).open(&mut open).default_size([720.0, 480.0]).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
+            egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+                for line in text.lines() {
+                    let t = egui::RichText::new(line).monospace();
+                    let t = match line.as_bytes().first() {
+                        Some(b'+') if !line.starts_with("+++") => t.color(add),
+                        Some(b'-') if !line.starts_with("---") => t.color(del),
+                        Some(b'@') => t.weak(),
+                        _ => t,
+                    };
+                    ui.add(egui::Label::new(t).wrap_mode(egui::TextWrapMode::Extend));
+                }
+            });
+        });
+        if !open {
+            self.git.diff = None;
+        }
+    }
+
+    fn models_page(&mut self, ui: &mut egui::Ui, m: &mut ModelsPage) {
+        let s = &mut self.settings;
+        let mut save = false;
+        // Resultados de las cargas de modelos que han terminado.
+        m.loading.retain(|(name, slot)| {
+            let Some(res) = slot.lock().unwrap().take() else { return true };
+            match res {
+                Ok(models) => {
+                    m.notes.insert(name.clone(), format!("{} modelos cargados", models.len()));
+                    self.toasts.add(format!("{name}: {} modelos cargados", models.len()));
+                    if let Some(p) = s.providers.iter_mut().find(|p| &p.name == name) {
+                        p.models = models;
+                        save = true;
+                    }
+                }
+                Err(e) => {
+                    m.notes.insert(name.clone(), format!("No se pudieron cargar los modelos: {e}"));
+                }
+            }
+            false
+        });
+        let wake = self.lsp.wake.clone();
+        let load = |m: &mut ModelsPage, p: &forja_config::Provider| {
+            let slot: Slot<_> = Arc::new(Mutex::new(None));
+            let (sl, prov, wake) = (slot.clone(), p.clone(), wake.clone());
+            std::thread::spawn(move || {
+                *sl.lock().unwrap() = Some(forja_agent::list_models(&prov, forja_agent::key::load(&prov.name)));
+                wake();
+            });
+            m.notes.insert(p.name.clone(), "Cargando modelos…".into());
+            m.loading.push((p.name.clone(), slot));
+        };
+
+        ui.heading("Modelos y API keys");
+        ui.weak("Usa el proveedor y el modelo que quieras: ninguno viene elegido de serie. Las claves se guardan en el Administrador de credenciales de Windows y solo salen de este equipo hacia su proveedor.");
+        ui.add_space(8.0);
+        ui.columns(2, |c| {
+            let ui = &mut c[0];
+            ui.strong("Tus proveedores");
+            if s.providers.is_empty() {
+                ui.weak("Todavía no hay ninguno: añádelo a la derecha.");
+            }
+            let mut remove = None;
+            for (i, p) in s.providers.iter().enumerate() {
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.strong(&p.name);
+                        let prefix = forja_config::PRESETS.iter().find(|x| x.2 == p.base_url && !x.4.is_empty()).map(|x| x.4);
+                        let key = match (forja_agent::key::load(&p.name), prefix) {
+                            (None, _) => "sin clave",
+                            (Some(k), Some(pre)) if !k.starts_with(pre) => "la clave guardada no parece de este proveedor",
+                            _ => "clave guardada",
+                        };
+                        ui.weak(format!("· {} modelos · {key}", p.models.len()));
+                    });
+                    if !p.base_url.is_empty() {
+                        ui.weak(&p.base_url);
+                    }
+                    if let Some(n) = m.notes.get(&p.name) {
+                        ui.label(n);
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Cargar modelos").clicked() {
+                            load(m, p);
+                        }
+                        if ui.button("Quitar").on_hover_text("Borra también su clave").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                });
+            }
+            if let Some(i) = remove {
+                let p = s.providers.remove(i);
+                forja_agent::key::delete(&p.name);
+                if s.default_model.as_deref().is_some_and(|d| d.starts_with(&format!("{}/", p.name))) {
+                    s.default_model = None;
+                }
+                save = true;
+            }
+            ui.add_space(8.0);
+            ui.strong("Modelo por defecto del chat");
+            let shown = s.default_model.clone().unwrap_or_else(|| "Ninguno: preguntar al abrir el chat".into());
+            egui::ComboBox::from_id_salt("defecto").width(300.0).selected_text(shown).show_ui(ui, |ui| {
+                save |= ui.selectable_value(&mut s.default_model, None, "Ninguno: preguntar al abrir el chat").changed();
+                for p in &s.providers {
+                    for model in &p.models {
+                        let v = format!("{}/{model}", p.name);
+                        save |= ui.selectable_value(&mut s.default_model, Some(v.clone()), v).changed();
+                    }
+                }
+            });
+
+            let ui = &mut c[1];
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.strong("Añadir proveedor");
+                let presets = forja_config::PRESETS;
+                let before = m.preset;
+                egui::ComboBox::from_id_salt("tipo").width(260.0).selected_text(presets[m.preset].0).show_index(ui, &mut m.preset, presets.len(), |i| presets[i].0);
+                let (pname, kind, url, needs_key, prefix) = presets[m.preset];
+                if before != m.preset || m.name.is_empty() && m.url.is_empty() {
+                    m.name = pname.to_owned();
+                    m.url = url.to_owned();
+                }
+                ui.label("Nombre");
+                ui.text_edit_singleline(&mut m.name);
+                if kind == forja_config::Kind::OpenAi {
+                    ui.label("URL base");
+                    ui.text_edit_singleline(&mut m.url);
+                }
+                ui.label(if needs_key { "API key" } else { "API key (no hace falta)" });
+                ui.add(egui::TextEdit::singleline(&mut m.key).password(true));
+                let typed = m.key.trim();
+                if !prefix.is_empty() && !typed.is_empty() && !typed.starts_with(prefix) {
+                    ui.colored_label(ui.visuals().warn_fg_color, format!("{} Las claves de {pname} suelen empezar por «{prefix}». ¿Seguro que es la clave?", ph::WARNING));
+                }
+                ui.weak("Al guardar, Forja pide la lista de modelos al proveedor. Con el nombre de uno que ya tengas, cambias su clave.");
+                let name = m.name.trim().to_owned();
+                let ok = !name.is_empty() && !name.contains('/') && (kind == forja_config::Kind::Anthropic || m.url.starts_with("http"));
+                if ui.add_enabled(ok, egui::Button::new("Guardar y cargar modelos")).clicked() {
+                    let key = std::mem::take(&mut m.key);
+                    if !key.trim().is_empty() && !forja_agent::key::save(&name, key.trim()) {
+                        error("No se pudo guardar la clave en el Administrador de credenciales de Windows.");
+                    } else {
+                        let url = if kind == forja_config::Kind::Anthropic { String::new() } else { m.url.trim().trim_end_matches('/').to_owned() };
+                        let p = forja_config::Provider { name: name.clone(), kind, base_url: url, models: Vec::new(), context: Default::default() };
+                        match s.providers.iter_mut().find(|q| q.name == name) {
+                            Some(q) => (q.kind, q.base_url) = (p.kind, p.base_url.clone()),
+                            None => s.providers.push(p.clone()),
+                        }
+                        load(m, &p);
+                        save = true;
+                    }
+                }
+            });
+        });
+        if save {
+            if let Err(e) = self.settings.save() {
+                error(&format!("No se pudieron guardar los ajustes: {e}"));
+            }
+        }
+    }
+
+    /// Ajustes en el centro de la ventana, en lugar del editor.
+    fn settings_ui(&mut self, ui: &mut egui::Ui) {
+        let mut page = self.page.take().unwrap_or_else(|| Page::Look(look::Page::new(&self.settings, ui.visuals().dark_mode)));
+        ui.horizontal(|ui| {
+            ui.heading("Ajustes");
+            ui.add_space(16.0);
+            if ui.selectable_label(matches!(page, Page::Look(_)), "Apariencia").clicked() && !matches!(page, Page::Look(_)) {
+                page = Page::Look(look::Page::new(&self.settings, ui.visuals().dark_mode));
+            }
+            if ui.selectable_label(matches!(page, Page::Models(_)), "Modelos y API keys").clicked() && !matches!(page, Page::Models(_)) {
+                page = Page::Models(ModelsPage::default());
+            }
+            if ui.selectable_label(matches!(page, Page::About), "Acerca de y licencias").clicked() {
+                page = Page::About;
+            }
+            if ui.button("Cerrar").clicked() {
+                // Las fuentes de la vista previa dejan de hacer falta.
+                look::set_fonts(ui.ctx(), &self.settings.look, &self.settings.look);
+                self.settings_open = false;
+            }
+        });
+        ui.separator();
+        match &mut page {
+            Page::Look(p) => {
+                if look::page(ui, p, &mut self.settings) {
+                    look::apply(ui.ctx(), &self.settings);
+                    self.toasts.add(format!("Apariencia aplicada: {}", self.settings.look.name));
+                    self.side_open = self.settings.look.explorer != Side::Hidden;
+                    if let Err(e) = self.settings.save() {
+                        error(&format!("No se pudieron guardar los ajustes: {e}"));
+                    }
+                }
+            }
+            Page::Models(m) => self.models_page(ui, m),
+            Page::About => {
+                ui.heading(format!("Forja {}", env!("CARGO_PKG_VERSION")));
+                ui.label("Editor de código en Rust. Icono y diseño propios.");
+                ui.weak("Incluye software, fuentes (Archivo, Martian Mono, las de egui) e iconos (Phosphor, Seti) de terceros, todos con licencias libres que permiten usarlos y redistribuirlos citando a sus autores. Estos son sus avisos:");
+                ui.add_space(6.0);
+                let total = LICENSES.lines().count();
+                let row = ui.text_style_height(&egui::TextStyle::Monospace);
+                // Dentro del desplazamiento de Ajustes: sin un alto máximo dibujaría las miles de líneas.
+                let max = ui.ctx().content_rect().height() - 260.0;
+                egui::ScrollArea::both().id_salt("licencias").auto_shrink(false).max_height(max.max(200.0)).show_rows(ui, row, total, |ui, rows| {
+                    for line in LICENSES.lines().skip(rows.start).take(rows.len()) {
+                        ui.add(egui::Label::new(egui::RichText::new(line).monospace()).wrap_mode(egui::TextWrapMode::Extend));
+                    }
+                });
+            }
+        }
+        if self.settings_open {
+            self.page = Some(page);
+        }
+    }
+}
+
+/// Editor: archivos que cambian en disco y buscar dentro del archivo.
+impl App {
+    /// Recarga los archivos abiertos que han cambiado fuera de Forja. Si además tienen cambios sin
+    /// guardar aquí, no los toca y avisa encima del editor.
+    fn check_disk(&mut self) {
+        for d in &mut self.docs {
+            let now = mtime(&d.path);
+            if now.is_none() || now == d.mtime {
+                continue;
+            }
+            if d.dirty {
+                d.conflict = true;
+                continue;
+            }
+            if let Ok(raw) = fs::read_to_string(&d.path) {
+                let (text, crlf) = from_disk(raw);
+                if text != d.text {
+                    (d.text, d.crlf, d.changed) = (text, crlf, true);
+                    self.toasts.add(format!("{} cambió en disco: recargado", d.name()));
+                }
+            }
+            d.mtime = now;
+        }
+    }
+
+    /// Recalcula las coincidencias si cambió el texto o la búsqueda.
+    fn find_update(&mut self) {
+        let (Some(f), Some(d)) = (self.find.as_mut(), self.docs.get(self.active)) else { return };
+        let mut h = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&(&d.path, &d.text, &f.query, f.case, f.word, f.regex), &mut h);
+        let key = std::hash::Hasher::finish(&h);
+        if key == f.key {
+            return;
+        }
+        f.key = key;
+        f.error = None;
+        f.hits = if f.query.is_empty() {
+            Vec::new()
+        } else {
+            match search::pattern(&f.query, f.case, f.word, f.regex) {
+                Ok(re) => edit::matches(&d.text, &re),
+                Err(e) => {
+                    f.error = Some(e.to_string().lines().last().unwrap_or("").to_owned());
+                    Vec::new()
+                }
+            }
+        };
+        f.current = f.current.min(f.hits.len().saturating_sub(1));
+    }
+
+    /// Salta a la siguiente (o anterior) coincidencia desde el cursor.
+    fn find_step(&mut self, forward: bool) {
+        let (Some(f), Some(d)) = (self.find.as_mut(), self.docs.get_mut(self.active)) else { return };
+        if f.hits.is_empty() {
+            return;
+        }
+        let at = d.reveal.map_or(d.cursor, |r| r.1);
+        f.current = if forward {
+            f.hits.iter().position(|h| h.0 >= at).unwrap_or(0)
+        } else {
+            let before = d.reveal.map_or(d.cursor, |r| r.0);
+            f.hits.iter().rposition(|h| h.1 < before.max(1) || h.0 < before).unwrap_or(f.hits.len() - 1)
+        };
+        let (a, b) = f.hits[f.current];
+        d.reveal = Some((a, b));
+        d.cursor = b;
+    }
+
+    fn find_bar(&mut self, ui: &mut egui::Ui) {
+        let mut next = None;
+        let mut close = false;
+        let mut replace_one = false;
+        let mut replace_all = false;
+        let Some(f) = self.find.as_mut() else { return };
+        egui::Frame::group(ui.style()).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut f.query).hint_text(format!("{} Buscar en el archivo", ph::MAGNIFYING_GLASS)).desired_width(260.0));
+                if std::mem::take(&mut f.focus) {
+                    r.request_focus();
+                }
+                if r.has_focus() || r.lost_focus() {
+                    let (enter, shift) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.modifiers.shift));
+                    if enter {
+                        next = Some(!shift);
+                        r.request_focus();
+                    }
+                }
+                // Esc cierra la barra esté el foco en ella o en el editor (el TextEdit suelta el foco con Esc).
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    close = true;
+                }
+                ui.toggle_value(&mut f.case, "Aa").on_hover_text("Distinguir mayúsculas");
+                ui.toggle_value(&mut f.word, "Palabra").on_hover_text("Solo palabras completas");
+                ui.toggle_value(&mut f.regex, ".*").on_hover_text("Expresión regular");
+                let count = match (&f.error, f.hits.len()) {
+                    (Some(e), _) => e.clone(),
+                    (None, 0) if !f.query.is_empty() => "Sin resultados".into(),
+                    (None, 0) => String::new(),
+                    (None, n) => format!("{} de {n}", f.current + 1),
+                };
+                ui.weak(count);
+                if parts::icon_button(ui, ph::ARROW_UP, "Anterior (Mayús+Intro)").clicked() { next = Some(false) }
+                if parts::icon_button(ui, ph::ARROW_DOWN, "Siguiente (Intro)").clicked() { next = Some(true) }
+                if parts::icon_button(ui, ph::SWAP, "Mostrar reemplazar (Ctrl+H)").clicked() { f.replace = !f.replace }
+                if parts::icon_button(ui, ph::X, "Cerrar (Esc)").clicked() { close = true }
+            });
+            if f.replace {
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut f.with).hint_text("Reemplazar por").desired_width(260.0));
+                    replace_one = ui.add_enabled(!f.hits.is_empty(), egui::Button::new("Reemplazar")).clicked();
+                    replace_all = ui.add_enabled(!f.hits.is_empty(), egui::Button::new("Reemplazar todo")).clicked();
+                });
+            }
+        });
+        if ui.input(|i| i.key_pressed(egui::Key::F3)) {
+            next = Some(!ui.input(|i| i.modifiers.shift));
+        }
+        if close {
+            self.find = None;
+            return;
+        }
+        if replace_one || replace_all {
+            self.find_replace(replace_all);
+        }
+        if let Some(fwd) = next {
+            self.find_update();
+            self.find_step(fwd);
+        }
+    }
+
+    fn find_replace(&mut self, all: bool) {
+        let (Some(f), Some(d)) = (self.find.as_mut(), self.docs.get_mut(self.active)) else { return };
+        let Ok(re) = search::pattern(&f.query, f.case, f.word, f.regex) else { return };
+        // Sin expresión regular, «$1» en el reemplazo es texto, no una referencia a un grupo.
+        let with = if f.regex { f.with.clone() } else { f.with.replace('$', "$$") };
+        if all {
+            let n = f.hits.len();
+            d.text = re.replace_all(&d.text, with.as_str()).into_owned();
+            self.toasts.add(format!("{n} reemplazos en {}", d.name()));
+        } else if let Some(&(a, b)) = f.hits.get(f.current) {
+            let (ba, bb) = (byte_of(&d.text, a), byte_of(&d.text, b));
+            let new = re.replace(&d.text[ba..bb], with.as_str()).into_owned();
+            d.text.replace_range(ba..bb, &new);
+            d.cursor = a + new.chars().count();
+            d.reveal = None;
+        }
+        (d.dirty, d.changed) = (true, true);
+        self.find_update();
+        if !all {
+            self.find_step(true);
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        let ctx = &ui.ctx().clone();
+        // Al cerrar la ventana, nada sin guardar se pierde sin preguntar.
+        if ctx.input(|i| i.viewport().close_requested())
+            && !(0..self.docs.len()).all(|i| self.confirm_discard(i))
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        for p in &mut self.procs {
+            p.poll();
+        }
+        if self.pulling && !self.procs.iter().any(|p| p.title == "git pull" && p.running()) {
+            self.pulling = false;
+            self.git_refresh();
+            self.reload_clean();
+        }
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        let now = ctx.input(|i| i.time);
+        let running = self.procs.iter().any(|p| p.running());
+        if focused && (!self.focused || running && now - self.last_check > 2.0) {
+            self.check_disk();
+            self.dirs.clear(); // el árbol también puede haber cambiado
+            self.last_check = now;
+        }
+        self.focused = focused;
+        if running {
+            ctx.request_repaint_after(std::time::Duration::from_secs(2));
+        }
+        self.find_update();
+        self.chat_events();
+        self.sync_lsp();
+        self.handle_lsp();
+        self.popup_keys(ctx);
+        // Atajos antes que la paleta: si la abren, se dibuja ya en este frame y no se pierde la primera tecla.
+        if self.palette.is_none() {
+            self.shortcuts(ctx);
+        }
+        self.palette_ui(ctx);
+        self.diff_window(ctx);
+
+        let look = self.settings.look.clone();
+        let bars = look::rgb(look::colors(&look, ui.visuals().dark_mode).bars);
+        let bar_frame = egui::Frame::side_top_panel(ui.style()).fill(bars);
+        egui::Panel::top("menu").frame(bar_frame).show(ui, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
+                ui.menu_button("Archivo", |ui| {
+                    if ui.button(format!("{}  {}", ph::FOLDER_OPEN, "Abrir carpeta…  Ctrl+Mayús+O")).clicked() { self.open_folder_dialog() }
+                    if ui.button(format!("{}  {}", ph::FILE_PLUS, "Abrir archivo…  Ctrl+O")).clicked() { self.open_file_dialog() }
+                    if ui.button(format!("{}  {}", ph::FILES, "Ir a archivo…  Ctrl+P")).clicked() { self.exec(Cmd::GoToFile) }
+                    if ui.button(format!("{}  {}", ph::FLOPPY_DISK, "Guardar  Ctrl+S")).clicked() { self.save_active() }
+                    if ui.button(format!("{}  {}", ph::X, "Cerrar pestaña  Ctrl+W")).clicked() && !self.docs.is_empty() {
+                        self.close(self.active)
+                    }
+                });
+                ui.menu_button("Código", |ui| {
+                    if ui.button(format!("{}  {}", ph::BRACKETS_CURLY, "Autocompletar  Ctrl+Espacio")).clicked() { self.request(Req::Completion) }
+                    if ui.button(format!("{}  {}", ph::CROSSHAIR, "Ir a definición  F12")).clicked() { self.request(Req::Definition) }
+                    if ui.button(format!("{}  Buscar referencias  Mayús+F12", ph::LIST_MAGNIFYING_GLASS)).clicked() { self.exec(Cmd::References) }
+                    if ui.button(format!("{}  Renombrar símbolo  F2", ph::PENCIL_SIMPLE)).clicked() { self.start_rename() }
+                    if ui.button(format!("{}  {}", ph::TEXT_ALIGN_LEFT, "Formatear documento  Mayús+Alt+F")).clicked() { self.request(Req::Format) }
+                    ui.separator();
+                    if ui.button(format!("{}  Buscar en el archivo  Ctrl+F", ph::MAGNIFYING_GLASS)).clicked() { self.exec(Cmd::Find(false)) }
+                    if ui.button(format!("{}  Reemplazar en el archivo  Ctrl+H", ph::SWAP)).clicked() { self.exec(Cmd::Find(true)) }
+                    if ui.button(format!("{}  Dividir el editor  Ctrl+\\", ph::COLUMNS)).clicked() { self.exec(Cmd::Split) }
+                    if ui.button(format!("{}  Ir a línea…  Ctrl+G", ph::ARROW_RIGHT)).clicked() {
+                        self.palette = Some(Palette::new(Mode::Line, String::new()));
+                    }
+                    ui.separator();
+                    if ui.button(format!("{}  {}", ph::MAGNIFYING_GLASS, "Buscar en el proyecto  Ctrl+Mayús+F")).clicked() { self.exec(Cmd::Show(Tab::Search)) }
+                    if ui.button(format!("{}  {}", ph::GIT_BRANCH, "Git  Ctrl+Mayús+G")).clicked() { self.exec(Cmd::Show(Tab::Git)) }
+                    if ui.button(format!("{}  {}", ph::COMMAND, "Paleta de comandos  Ctrl+Mayús+P")).clicked() {
+                        self.palette = Some(Palette::new(Mode::Commands, String::new()));
+                    }
+                });
+                if ui.button("Chat").on_hover_text("Chat con el modelo que elijas (Ctrl+L)").clicked() {
+                    self.chat.open = !self.chat.open;
+                }
+                ui.menu_button("Tareas", |ui| {
+                    if ui.button(format!("{}  {}", ph::TERMINAL_WINDOW, "Nueva terminal")).clicked() { self.new_terminal() }
+                    if ui.button(format!("{}  {}", ph::SWAP, "Mostrar/ocultar panel  Ctrl+J")).clicked() { self.term_open = !self.term_open }
+                    ui.separator();
+                    if let Some(root) = self.root.clone().filter(|r| r.join("pubspec.yaml").is_file()) {
+                        self.flutter_run_menu(ui, &root);
+                    }
+                    let tasks = self.root.as_deref().map(forja_tasks::detect).unwrap_or_default();
+                    if tasks.is_empty() && self.devices.is_none() {
+                        ui.weak("Abre una carpeta con pubspec.yaml, gradlew, Cargo.toml o package.json");
+                    }
+                    for (name, cmd) in tasks {
+                        if ui.button(&name).clicked() { self.run(&name, &cmd) }
+                    }
+                });
+                ui.menu_button("Ajustes", |ui| {
+                    if ui.button(format!("{}  {}", ph::PALETTE, "Apariencia  Ctrl+,")).clicked() { self.exec(Cmd::Look) }
+                    if ui.button(format!("{}  {}", ph::KEY, "Modelos y API keys")).clicked() { self.exec(Cmd::Models) }
+                    if ui.button(format!("{}  Acerca de y licencias", ph::INFO)).clicked() {
+                        (self.settings_open, self.page) = (true, Some(Page::About));
+                    }
+                });
+            });
+        });
+
+        let path = self.docs.get(self.active).map(|d| d.path.clone());
+        let diags = path.as_ref().and_then(|p| self.lsp.get(p).map(|s| s.diagnostics(p).to_vec())).unwrap_or_default();
+        if look.status_bar {
+            let errors = diags.iter().filter(|d| d.severity == 1).count();
+            let status = path.as_ref().and_then(|p| self.lsp.status(p));
+            let mut goto = None;
+            egui::Panel::bottom("estado").frame(bar_frame).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some(Ok(st)) = &self.git.status {
+                        let b = egui::Button::new(format!("{} {}", ph::GIT_BRANCH, st.branch)).frame(false);
+                        if ui.add(b).on_hover_text("Git (Ctrl+Mayús+G)").clicked() {
+                            goto = Some(Err(()));
+                        }
+                    }
+                    if path.is_some() {
+                        let label = format!("{} {errors}   {} {}", ph::X_CIRCLE, ph::WARNING, diags.len() - errors);
+                        ui.toggle_value(&mut self.problems, label).on_hover_text("Errores y avisos de este archivo");
+                        ui.weak(status.unwrap_or_else(|| "sin servidor de lenguaje para este archivo".into()));
+                    }
+                    if let Some((p, m)) = &self.chat.model {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.weak(format!("{} {p} · {m}", ph::SPARKLE)));
+                    }
+                });
+                if self.problems {
+                    egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                        for d in &diags {
+                            let text = format!("{}:{}  {}", d.start.0 + 1, d.start.1 + 1, d.message);
+                            if ui.selectable_label(false, egui::RichText::new(text).color(severity_color(d.severity))).clicked() {
+                                goto = Some(Ok(d.start));
+                            }
+                        }
+                    });
+                }
+            });
+            match goto {
+                Some(Ok(pos)) => {
+                    if let Some(d) = self.docs.get_mut(self.active) {
+                        d.goto = Some(forja_lsp::locate(&d.text, &forja_lsp::line_index(&d.text), pos).1);
+                    }
+                }
+                Some(Err(())) => self.exec(Cmd::Show(Tab::Git)),
+                None => {}
+            }
+        }
+
+        // Los paneles entran y salen deslizándose (show_collapsible anima entre abierto y cerrado).
+        let side = if look.explorer == Side::Right { egui::Panel::right("lateral") } else { egui::Panel::left("lateral") };
+        let mut side_open = self.side_open;
+        side.resizable(true).default_size(260.0).show_collapsible(ui, &mut side_open, |ui| {
+            ui.horizontal(|ui| {
+                for (tab, icon, name) in [(Tab::Files, ph::FILES, "Archivos"), (Tab::Search, ph::MAGNIFYING_GLASS, "Buscar"), (Tab::Git, ph::GIT_BRANCH, "Git")] {
+                    if parts::side_tab(ui, icon, name, self.side == tab).clicked() && self.side != tab {
+                        self.exec(Cmd::Show(tab));
+                        self.side_open = true;
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            match self.side {
+                Tab::Files => match self.root.clone() {
+                    Some(root) => {
+                        let mut reread = false;
+                        let mut fold = false;
+                        parts::header(ui, ph::FOLDER_SIMPLE, &root.file_name().unwrap_or_default().to_string_lossy(), |ui| {
+                            fold = parts::icon_button(ui, ph::ARROWS_IN_SIMPLE, "Plegar todas las carpetas").clicked();
+                            // shortcut: no vigila el disco; el botón relee. Cuando moleste, `notify`.
+                            reread = parts::icon_button(ui, ph::ARROWS_CLOCKWISE, "Volver a leer las carpetas del disco").clicked();
+                        });
+                        if reread { self.dirs.clear() }
+                        if fold { self.expanded.clear() }
+                        egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            self.tree(ui, &root, 0)
+                        });
+                    }
+                    None => {
+                        if ui.button(format!("{}  Abrir carpeta…", ph::FOLDER_OPEN)).clicked() {
+                            self.open_folder_dialog();
+                        }
+                    }
+                },
+                Tab::Search => {
+                    parts::header(ui, ph::MAGNIFYING_GLASS, "Buscar en el proyecto", |_| {});
+                    self.search_panel(ui)
+                }
+                Tab::Git => {
+                    parts::header(ui, ph::GIT_BRANCH, "Control de versiones", |_| {});
+                    self.git_panel(ui)
+                }
+            }
+        });
+        // Arrastrar el borde hasta cerrarlo también cuenta como cerrar.
+        if !side_open { self.side_open = false }
+
+        let chat_side = if look.chat == Side::Left { egui::Panel::left("chat") } else { egui::Panel::right("chat") };
+        let mut chat_open = self.chat.open;
+        chat_side.resizable(true).default_size(380.0).show_collapsible(ui, &mut chat_open, |ui| self.chat_panel(ui));
+        if !chat_open { self.chat.open = false }
+
+        let mut term_open = self.term_open;
+        egui::Panel::bottom("terminal").resizable(true).default_size(220.0).show_collapsible(ui, &mut term_open, |ui| {
+            let mut close = false;
+            parts::header(ui, ph::TERMINAL_WINDOW, "Terminal", |ui| {
+                close = parts::icon_button(ui, ph::X, "Ocultar el panel (Ctrl+J)").clicked();
+            });
+            if close { self.term_open = false }
+            self.terminal_panel(ui)
+        });
+        if !term_open { self.term_open = false }
+
+        let mut cursor_rect = None;
+        let mut typed = false;
+        let mut hovered = None;
+        let editor_fill = ui.visuals().extreme_bg_color;
+        let opts = Opts {
+            theme: if ui.visuals().dark_mode { look.syntax_dark.clone() } else { look.syntax_light.clone() },
+            line_height: look.editor_size * look.line_height,
+            numbers: look.line_numbers,
+        };
+        egui::CentralPanel::default().frame(egui::Frame::central_panel(ui.style()).fill(editor_fill)).show(ui, |ui| {
+            if self.settings_open {
+                egui::ScrollArea::vertical().id_salt("ajustes").auto_shrink(false).show(ui, |ui| self.settings_ui(ui));
+                return;
+            }
+            if self.docs.is_empty() {
+                ui.centered_and_justified(|ui| ui.label("Ctrl+Mayús+O abre una carpeta · Ctrl+P va a un archivo · Ctrl+Mayús+P muestra todas las órdenes"));
+                return;
+            }
+            let mut close = None;
+            egui::ScrollArea::horizontal().id_salt("pestanas").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for (i, d) in self.docs.iter().enumerate() {
+                        let (r, x) = ui.push_id(&d.path, |ui| parts::file_tab(ui, &d.path, &d.name(), i == self.active, d.dirty)).inner;
+                        if x {
+                            close = Some(i);
+                        } else if r.clicked() {
+                            self.active = i;
+                        }
+                    }
+                });
+            });
+            if let Some(i) = close { self.close(i) }
+            let line = ui.available_rect_before_wrap();
+            ui.painter().hline(line.x_range(), line.top(), egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color));
+            ui.add_space(2.0);
+
+            if self.docs.get(self.active).is_some_and(|d| d.conflict) {
+                let mut choice = None;
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(ui.visuals().warn_fg_color, format!("{} Este archivo ha cambiado en disco y aquí tienes cambios sin guardar.", ph::WARNING));
+                        if ui.button("Recargar del disco").on_hover_text("Pierdes los cambios de aquí").clicked() { choice = Some(true) }
+                        if ui.button("Mantener los míos").on_hover_text("Al guardar, sobrescribes el disco").clicked() { choice = Some(false) }
+                    });
+                });
+                if let (Some(reload), Some(d)) = (choice, self.docs.get_mut(self.active)) {
+                    if reload {
+                        if let Ok(raw) = fs::read_to_string(&d.path) {
+                            (d.text, d.crlf) = from_disk(raw);
+                            (d.dirty, d.changed) = (false, true);
+                        }
+                    }
+                    (d.conflict, d.mtime) = (false, mtime(&d.path));
+                }
+            }
+            if self.find.is_some() {
+                self.find_bar(ui);
+            }
+            let (marks, current) = self.find.as_ref().map_or((&[][..], None), |f| (&f.hits[..], f.hits.get(f.current).copied()));
+            let marks = marks.to_vec();
+            if let Some(j) = self.split.filter(|&j| j < self.docs.len()) {
+                // Editor dividido: el activo a la izquierda y otro (o el mismo) a la derecha.
+                let names: Vec<String> = self.docs.iter().map(|d| d.name()).collect();
+                let mut pick = j;
+                let mut close = false;
+                let active = self.active;
+                let out = ui.columns(2, |c| {
+                    c[1].horizontal(|ui| {
+                        egui::ComboBox::from_id_salt("dividido").selected_text(&names[j]).show_index(ui, &mut pick, names.len(), |i| names[i].clone());
+                        close = parts::icon_button(ui, ph::X, "Cerrar la división (Ctrl+\\)").clicked();
+                    });
+                    if j == active {
+                        let d = &mut self.docs[active];
+                        let out = editor(&mut c[0], d, &mut self.hl, &diags, &opts, &marks, current, 0);
+                        editor(&mut c[1], d, &mut self.hl, &[], &opts, &[], None, 1);
+                        out
+                    } else {
+                        let (a, b) = if active < j { let (x, y) = self.docs.split_at_mut(j); (&mut x[active], &mut y[0]) } else { let (x, y) = self.docs.split_at_mut(active); (&mut y[0], &mut x[j]) };
+                        let out = editor(&mut c[0], a, &mut self.hl, &diags, &opts, &marks, current, 0);
+                        let diags_b = self.lsp.get(&b.path).map(|s| s.diagnostics(&b.path).to_vec()).unwrap_or_default();
+                        editor(&mut c[1], b, &mut self.hl, &diags_b, &opts, &[], None, 1);
+                        out
+                    }
+                });
+                self.split = if close { None } else { Some(pick) };
+                cursor_rect = Some(out.0);
+                typed = out.1;
+                hovered = out.2;
+            } else if let Some(d) = self.docs.get_mut(self.active) {
+                let is_md = d.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
+                if is_md {
+                    ui.toggle_value(&mut d.preview, "Vista previa");
+                }
+                let out = if is_md && d.preview {
+                    ui.columns(2, |c| {
+                        let out = editor(&mut c[0], d, &mut self.hl, &diags, &opts, &marks, current, 0);
+                        egui::ScrollArea::vertical().id_salt("md").auto_shrink(false).show(&mut c[1], |ui| {
+                            egui_commonmark::CommonMarkViewer::new().show(ui, &mut self.md, &d.text);
+                        });
+                        out
+                    })
+                } else {
+                    editor(ui, d, &mut self.hl, &diags, &opts, &marks, current, 0)
+                };
+                cursor_rect = Some(out.0);
+                typed = out.1;
+                hovered = out.2;
+            }
+        });
+
+        self.hover_ui(ctx, hovered);
+
+        // Autocompletar al escribir: tras un punto, o al empezar una palabra.
+        if typed && self.popup.is_none() {
+            if let Some(d) = self.docs.get(self.active) {
+                let before = d.text[..byte_of(&d.text, d.cursor)].chars().rev().take(2).collect::<Vec<_>>();
+                let trigger = match before[..] {
+                    ['.', ..] => true,
+                    [c] => is_word(c),
+                    [c, p] => is_word(c) && !is_word(p),
+                    _ => false,
+                };
+                if trigger {
+                    self.request(Req::Completion);
+                }
+            }
+        }
+
+        if let (Some(prefix), Some(rect)) = (self.popup_prefix(), cursor_rect) {
+            let visible = self.visible_items(&prefix);
+            let mut clicked = None;
+            if let Some(p) = &self.popup {
+                egui::Area::new(egui::Id::unique("autocompletar")).fixed_pos(rect.left_bottom()).order(egui::Order::Foreground).show(ctx, |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                            for (n, &i) in visible.iter().enumerate() {
+                                let c = &p.items[i];
+                                let r = ui.selectable_label(n == p.selected, format!("{}   {}", c.label, c.detail));
+                                if n == p.selected { r.scroll_to_me(None) }
+                                if r.clicked() { clicked = Some(i) }
+                            }
+                        });
+                    });
+                });
+            }
+            if let Some(i) = clicked {
+                self.accept(i);
+            }
+        }
+        self.toasts.show(ctx);
+    }
+}
+
+// shortcut: TextEdit rehace el layout entero cada frame; con archivos de varios MB irá lento.
+// Cuando duela, widget propio sobre ropey en `forja-core`.
+fn severity_color(s: u8) -> egui::Color32 {
+    match s {
+        1 => egui::Color32::from_rgb(230, 70, 70),
+        2 => egui::Color32::from_rgb(220, 160, 40),
+        _ => egui::Color32::from_rgb(90, 140, 230),
+    }
+}
+
+/// Lo que el editor toma de la apariencia.
+struct Opts {
+    theme: String,
+    /// Alto de línea en puntos.
+    line_height: f32,
+    numbers: bool,
+}
+
+/// Devuelve el rectángulo del cursor en pantalla (para la lista de autocompletado) y si se ha escrito algo.
+#[allow(clippy::too_many_arguments)]
+fn editor(
+    ui: &mut egui::Ui,
+    d: &mut Doc,
+    hl: &mut forja_syntax::Highlighter,
+    diags: &[Diagnostic],
+    opts: &Opts,
+    marks: &[(usize, usize)],
+    current: Option<(usize, usize)>,
+    pane: u8,
+) -> (egui::Rect, bool, Option<usize>) {
+    let id = ui.make_persistent_id((&d.path, pane));
+    // Atajos de líneas y Ctrl+D, antes de que el editor vea las teclas.
+    if ui.memory(|m| m.has_focus(id)) && d.text.len() < 5_000_000 {
+        use egui::{Key, KeyboardShortcut as K, Modifiers as M};
+        let pressed = |k| ui.input_mut(|i| i.consume_shortcut(&k));
+        let (a, b) = (d.sel.0.min(d.sel.1), d.sel.0.max(d.sel.1));
+        let edited = if pressed(K::new(M::SHIFT | M::ALT, Key::ArrowDown)) {
+            Some(edit::duplicate_lines(&mut d.text, a, b))
+        } else if pressed(K::new(M::ALT, Key::ArrowUp)) {
+            edit::move_lines(&mut d.text, a, b, true)
+        } else if pressed(K::new(M::ALT, Key::ArrowDown)) {
+            edit::move_lines(&mut d.text, a, b, false)
+        } else {
+            None
+        };
+        if let Some(r) = edited {
+            (d.select, d.dirty, d.changed) = (Some(r), true, true);
+        }
+        if pressed(K::new(M::COMMAND, Key::D)) {
+            d.reveal = edit::next_occurrence(&d.text, d.sel.0, d.sel.1);
+        }
+    }
+    let goto = d.goto.take();
+    let reveal = d.reveal.take();
+    // Dónde dejar el cursor (o la selección) antes de dibujar el editor.
+    let range = goto
+        .map(|c| CCursorRange::one(CCursor::new(c)))
+        .or(d.caret.take().map(|c| CCursorRange::one(CCursor::new(c))))
+        .or(reveal.or(d.select.take()).map(|(a, b)| CCursorRange::two(CCursor::new(a), CCursor::new(b))));
+    if let Some(r) = range {
+        let mut st = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        st.cursor.set_char_range(Some(r));
+        st.store(ui.ctx(), id);
+    }
+    if goto.is_some() {
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+    // Lo que se teclea en este frame, para cerrar paréntesis y sangrar (solo si el editor tiene el foco).
+    let focused = ui.memory(|m| m.has_focus(id));
+    let (typed, enter, tab) = ui.input(|i| {
+        let mut texts = i.events.iter().filter_map(|e| match e {
+            egui::Event::Text(t) => Some(t.as_str()),
+            _ => None,
+        });
+        let one = match (texts.next(), texts.next()) {
+            (Some(t), None) if t.chars().count() == 1 => t.chars().next(),
+            _ => None,
+        };
+        let plain = i.modifiers.is_none() || i.modifiers == egui::Modifiers::SHIFT;
+        (one, i.key_pressed(egui::Key::Enter) && plain, i.key_pressed(egui::Key::Tab) && i.modifiers.is_none())
+    });
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    egui::ScrollArea::both().id_salt(&d.path).auto_shrink(false).show(ui, |ui| {
+        ui.horizontal_top(|ui| {
+            // Números de línea: mismo tipo de letra, alto de línea y margen que el TextEdit, para que cuadren.
+            if opts.numbers {
+                let lines = d.text.split('\n').count();
+                let w = lines.to_string().len();
+                let nums: String = (1..=lines).map(|i| format!("{i:>w$}\n")).collect();
+                let mut job = egui::text::LayoutJob::default();
+                let fmt = egui::TextFormat { line_height: Some(opts.line_height), ..egui::TextFormat::simple(font.clone(), ui.visuals().weak_text_color()) };
+                job.append(nums.trim_end(), 0.0, fmt);
+                egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
+                    ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend).selectable(false));
+                });
+            }
+            let path = &d.path;
+            let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
+                let job = hl.layout(path, text.as_str(), &opts.theme, font.clone(), opts.line_height);
+                ui.fonts_mut(|f| f.layout_job(job))
+            };
+            let out = egui::TextEdit::multiline(&mut d.text)
+                .id(id)
+                .code_editor()
+                .frame(egui::Frame::NONE)
+                .desired_width(f32::INFINITY)
+                .min_size(ui.available_size())
+                .layouter(&mut layouter)
+                .show(ui);
+            let changed = out.response.response.changed();
+            if changed {
+                d.dirty = true;
+                d.changed = true;
+            }
+            if let Some(r) = out.cursor_range {
+                d.cursor = r.primary.index.into();
+                d.sel = (r.secondary.index.into(), d.cursor);
+            }
+            if changed && focused {
+                let unit = edit::indent_unit(&d.text);
+                let fix = if enter {
+                    edit::after_enter(&mut d.text, d.cursor, &unit)
+                } else if tab {
+                    edit::after_tab(&mut d.text, d.cursor, &unit)
+                } else {
+                    typed.and_then(|c| edit::after_typed(&mut d.text, d.cursor, c))
+                };
+                if let Some(c) = fix {
+                    (d.caret, d.cursor) = (Some(c), c);
+                    ui.ctx().request_repaint();
+                }
+            }
+            let at = |c: usize| out.galley.pos_from_cursor(CCursor::new(c)).translate(out.galley_pos.to_vec2());
+
+            // Errores: subrayado bajo el rango y el mensaje al pasar el ratón.
+            let index = forja_lsp::line_index(&d.text);
+            let hover = ui.ctx().pointer_hover_pos().filter(|_| out.response.response.hovered());
+            let mut over_diag = false;
+            for diag in diags {
+                let a = forja_lsp::locate(&d.text, &index, diag.start).1;
+                let b = forja_lsp::locate(&d.text, &index, diag.end).1.max(a + 1);
+                let (ra, rb) = (at(a), at(b));
+                let right = if (rb.min.y - ra.min.y).abs() < 1.0 { rb.min.x } else { ra.min.x + 40.0 };
+                let span = egui::Rect::from_min_max(ra.min, egui::pos2(right.max(ra.min.x + 4.0), ra.max.y));
+                ui.painter().hline(span.x_range(), span.max.y, egui::Stroke::new(1.5, severity_color(diag.severity)));
+                if hover.is_some_and(|p| span.contains(p)) {
+                    out.response.response.clone().on_hover_text_at_pointer(&diag.message);
+                    over_diag = true;
+                }
+            }
+
+            // Coincidencias de «Buscar en el archivo»: solo las que se ven.
+            let clip = ui.clip_rect();
+            let fill = ui.visuals().hyperlink_color.gamma_multiply(0.25);
+            for &(a, b) in marks.iter() {
+                let (ra, rb) = (at(a), at(b));
+                if ra.max.y < clip.min.y || ra.min.y > clip.max.y {
+                    continue;
+                }
+                let r = egui::Rect::from_min_max(ra.min, egui::pos2(rb.min.x.max(ra.min.x + 3.0), ra.max.y));
+                let current = current == Some((a, b));
+                ui.painter().rect_filled(r, 2.0, if current { fill.gamma_multiply(2.4) } else { fill });
+                if current {
+                    ui.painter().rect_stroke(r, 2.0, egui::Stroke::new(1.0, ui.visuals().hyperlink_color), egui::StrokeKind::Outside);
+                }
+            }
+
+            // Paréntesis pareja del que está junto al cursor.
+            if focused && d.text.len() < 1_000_000 {
+                if let Some((p, q)) = edit::bracket_pair(&d.text, d.cursor) {
+                    let stroke = egui::Stroke::new(1.0, ui.visuals().weak_text_color());
+                    for i in [p, q] {
+                        let r = egui::Rect::from_min_max(at(i).min, egui::pos2(at(i + 1).min.x.max(at(i).min.x + 4.0), at(i).max.y));
+                        ui.painter().rect_stroke(r, 1.0, stroke, egui::StrokeKind::Inside);
+                    }
+                }
+            }
+
+            let cursor = at(d.cursor);
+            if goto.is_some() {
+                ui.scroll_to_rect(cursor, Some(egui::Align::Center));
+            } else if let Some((a, _)) = reveal {
+                ui.scroll_to_rect(at(a), Some(egui::Align::Center));
+            }
+            // Carácter (de una palabra) bajo el ratón, para pedir su documentación.
+            let hovered = hover.filter(|_| !over_diag).and_then(|p| {
+                let near: usize = out.galley.cursor_from_pos(p - out.galley_pos).index.into();
+                let c = if p.x < at(near).min.x { near.checked_sub(1)? } else { near };
+                let (a, b) = (at(c), at(c + 1));
+                let inside = (a.min.y - b.min.y).abs() < 1.0 && p.x >= a.min.x && p.x <= b.min.x && p.y >= a.min.y && p.y <= a.max.y;
+                (inside && d.text.chars().nth(c).is_some_and(is_word)).then_some(c)
+            });
+            (cursor, changed, hovered)
+        })
+        .inner
+    })
+    .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_endings_roundtrip() {
+        for raw in ["a\r\nb\r\n", "a\nb\n", "", "sin salto"] {
+            let (text, crlf) = from_disk(raw.to_owned());
+            assert!(!text.contains('\r'));
+            assert_eq!(to_disk(&text, crlf), raw);
+        }
+    }
+
+    #[test]
+    fn dirs_first_then_name() {
+        let tmp = std::env::temp_dir().join("forja_test_tree");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("zeta")).unwrap();
+        fs::create_dir_all(tmp.join(".git")).unwrap();
+        fs::write(tmp.join("Alfa.txt"), "").unwrap();
+        fs::write(tmp.join("beta.txt"), "").unwrap();
+        let names: Vec<_> = read_dir_sorted(&tmp)
+            .into_iter()
+            .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["zeta", "Alfa.txt", "beta.txt"]);
+        fs::remove_dir_all(&tmp).unwrap();
+    }
+}

@@ -1,0 +1,1 @@
+//! Carpeta abierta: árbol de archivos, vigilancia de cambios (notify), búsqueda en todo el proyecto (respetando .gitignore), estado git y detección del tipo de proyecto (pubspec.yaml → Flutter, build.gradle(.kts) → Gradle).
