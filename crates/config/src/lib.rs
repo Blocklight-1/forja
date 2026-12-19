@@ -235,6 +235,9 @@ pub struct Settings {
     pub effort: Effort,
     /// Tamaño de contexto puesto a mano, por "proveedor/modelo".
     pub context: HashMap<String, u64>,
+    /// Dónde estaba la ventana al cerrar, como la da Windows: `[maximizada, izquierda, arriba, derecha, abajo]`
+    /// (el rectángulo es el de la ventana sin maximizar, en píxeles del escritorio).
+    pub window: Option<[i32; 5]>,
 }
 
 impl Settings {

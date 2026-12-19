@@ -44,6 +44,49 @@ fn kill_children_on_exit() {
     }
 }
 
+/// Posición de la ventana con las funciones de Windows: conservan el monitor, el tamaño sin maximizar y si estaba
+/// maximizada aunque se movió así a otro monitor (Win+Mayús+→), y si ese monitor ya no está, la traen a uno que sí.
+#[cfg(windows)]
+mod placement {
+    use windows_sys::Win32::{
+        Foundation::{HWND, POINT, RECT},
+        UI::WindowsAndMessaging::*,
+    };
+
+    pub fn hwnd(frame: &eframe::Frame) -> Option<HWND> {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        match frame.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(h) => Some(h.hwnd.get() as HWND),
+            _ => None,
+        }
+    }
+
+    /// `[maximizada, izquierda, arriba, derecha, abajo]`.
+    pub fn get(hwnd: HWND) -> Option<[i32; 5]> {
+        let mut wp: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
+        wp.length = size_of::<WINDOWPLACEMENT>() as u32;
+        if unsafe { GetWindowPlacement(hwnd, &mut wp) } == 0 {
+            return None;
+        }
+        // Si se cerró minimizada, vuelve como estaba antes de minimizarla.
+        let max = wp.showCmd == SW_SHOWMAXIMIZED as u32 || wp.showCmd == SW_SHOWMINIMIZED as u32 && wp.flags & WPF_RESTORETOMAXIMIZED != 0;
+        let r = wp.rcNormalPosition;
+        Some([max as i32, r.left, r.top, r.right, r.bottom])
+    }
+
+    pub fn set(hwnd: HWND, [max, left, top, right, bottom]: [i32; 5]) {
+        let wp = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            flags: 0,
+            showCmd: (if max != 0 { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL }) as u32,
+            ptMinPosition: POINT { x: -1, y: -1 },
+            ptMaxPosition: POINT { x: -1, y: -1 },
+            rcNormalPosition: RECT { left, top, right, bottom },
+        };
+        unsafe { SetWindowPlacement(hwnd, &wp) };
+    }
+}
+
 fn main() -> eframe::Result {
     #[cfg(windows)]
     kill_children_on_exit();
@@ -184,6 +227,9 @@ impl Doc {
 
 #[derive(Default)]
 struct App {
+    /// Ventana de Windows, para guardar y restaurar su posición.
+    #[cfg(windows)]
+    hwnd: Option<windows_sys::Win32::Foundation::HWND>,
     root: Option<PathBuf>,
     /// Contenido de cada carpeta desplegada, para no leer el disco en cada frame.
     dirs: HashMap<PathBuf, Vec<(PathBuf, bool)>>,
@@ -2038,7 +2084,31 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+    /// Al cerrar se guarda dónde estaba la ventana, para abrirla igual la próxima vez.
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        #[cfg(windows)]
+        if let Some(p) = self.hwnd.and_then(placement::get) {
+            self.settings.window = Some(p);
+            if let Err(e) = self.settings.save() {
+                eprintln!("No se pudo guardar la posición de la ventana: {e}");
+            }
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // Primer frame (la ventana aún está oculta): se coloca donde estaba al cerrar.
+        #[cfg(windows)]
+        if self.hwnd.is_none() {
+            self.hwnd = placement::hwnd(frame);
+            if let (Some(h), Some(p)) = (self.hwnd, self.settings.window) {
+                // Dos veces: si el monitor tiene otra escala, al llegar Windows reescala la ventana; la segunda
+                // vez ya está en él y el tamaño queda exacto.
+                placement::set(h, p);
+                placement::set(h, p);
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = frame;
         let ctx = &ui.ctx().clone();
         // Al cerrar la ventana, nada sin guardar se pierde sin preguntar.
         if ctx.input(|i| i.viewport().close_requested())

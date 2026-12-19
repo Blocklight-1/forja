@@ -1338,6 +1338,7 @@ dependencies = [
  "forja-syntax",
  "forja-tasks",
  "ignore",
+ "raw-window-handle",
  "regex",
  "rfd",
  "windows-sys 0.101.0",

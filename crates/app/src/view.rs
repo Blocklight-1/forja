@@ -47,11 +47,67 @@ fn row_of_line(hidden: &[(usize, usize)], line: usize) -> usize {
     r
 }
 
-/// Una línea con sus colores (si ya están), sin el salto. egui guarda en caché el resultado por contenido.
-fn galley(ui: &egui::Ui, d: &Doc, line: usize, font: &FontId, plain: Color32, lh: f32) -> Arc<Galley> {
+/// Líneas con más caracteres que esto solo se maquetan en el tramo que se ve: una línea de 70 000 caracteres
+/// entera son decenas de MB de glifos y vértices, y dibujarla en cada frame atasca el desplazamiento.
+const LONG: usize = 2000;
+
+/// Columnas `(desde, hasta)` que se maquetan de una línea de `n` caracteres si se ven las columnas `vis`.
+/// Van en bloques de 256 para que egui reutilice lo maquetado mientras se desplaza en horizontal.
+fn window(n: usize, vis: (usize, usize)) -> (usize, usize) {
+    if n <= LONG {
+        return (0, n);
+    }
+    let c0 = (vis.0.saturating_sub(64) / 256 * 256).min(n);
+    (c0, ((vis.1 + 64) / 256 * 256 + 256).clamp(c0, n))
+}
+
+/// Una línea maquetada: entera, o solo `c0..c0 + len` si es larga. Fuera de ese tramo se supone que cada
+/// carácter mide `cw`.
+// shortcut: en líneas largas con tabuladores o caracteres anchos antes del tramo visible, las x son aproximadas.
+struct Row {
+    g: Arc<Galley>,
+    c0: usize,
+    len: usize,
+    cw: f32,
+}
+
+impl Row {
+    /// x de la columna `col`, desde donde empieza el texto.
+    fn x(&self, col: usize) -> f32 {
+        let start = self.c0 as f32 * self.cw;
+        if col < self.c0 {
+            col as f32 * self.cw
+        } else if col <= self.c0 + self.len {
+            start + self.g.pos_from_cursor(CCursor::new(col - self.c0)).min.x
+        } else {
+            start + self.g.size().x + (col - self.c0 - self.len) as f32 * self.cw
+        }
+    }
+
+    /// Columna más cercana a `x` (puede pasar del final de la línea).
+    fn col(&self, x: f32, lh: f32) -> usize {
+        let start = self.c0 as f32 * self.cw;
+        let rel = x - start;
+        if rel < 0.0 {
+            (x / self.cw).round().max(0.0) as usize
+        } else if rel > self.g.size().x {
+            self.c0 + self.len + ((rel - self.g.size().x) / self.cw).round() as usize
+        } else {
+            self.c0 + usize::from(self.g.cursor_from_pos(vec2(rel, lh * 0.5)).index)
+        }
+    }
+}
+
+/// Una línea con sus colores (si ya están), sin el salto; si es larga, solo el tramo de las columnas `vis`.
+/// egui guarda en caché el resultado por contenido.
+#[allow(clippy::too_many_arguments)]
+fn lay(ui: &egui::Ui, d: &Doc, line: usize, font: &FontId, plain: Color32, lh: f32, cw: f32, vis: (usize, usize)) -> Row {
     let r = &d.text.rope;
     let a = r.line_to_char(line);
-    let text = r.slice(a..a + line_len(r, line)).to_string();
+    let (c0, c1) = window(line_len(r, line), vis);
+    let text = r.slice(a + c0..a + c1).to_string();
+    // Los tramos de color van en bytes desde el principio de la línea.
+    let skip = r.char_to_byte(a + c0) - r.char_to_byte(a);
     let fmt = |color: Color32, italics: bool, underline: bool| TextFormat {
         line_height: Some(lh),
         italics,
@@ -60,21 +116,29 @@ fn galley(ui: &egui::Ui, d: &Doc, line: usize, font: &FontId, plain: Color32, lh
     };
     let mut job = LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
-    let mut b = 0;
+    let (mut b, mut pos) = (0, 0);
     for s in d.colors.line(line).unwrap_or_default() {
-        let e = (b + s.len as usize).min(text.len());
-        if !text.is_char_boundary(e) {
+        let (sa, se) = (pos, pos + s.len as usize);
+        pos = se;
+        if se <= skip {
+            continue;
+        }
+        let e = (se - skip).min(text.len());
+        if sa.saturating_sub(skip) > b || !text.is_char_boundary(e) {
             break; // colores de otra versión del texto: el resto va sin colores hasta el próximo frame
         }
         if e > b {
             job.append(&text[b..e], 0.0, fmt(s.color, s.italic, s.underline));
         }
         b = e;
+        if b == text.len() {
+            break;
+        }
     }
     if b < text.len() || text.is_empty() {
         job.append(&text[b..], 0.0, fmt(plain, false, false));
     }
-    ui.fonts_mut(|f| f.layout_job(job))
+    Row { g: ui.fonts_mut(|f| f.layout_job(job)), c0, len: c1 - c0, cw }
 }
 
 /// Teclas del editor. `true` si cambió el texto o algún cursor.
@@ -220,11 +284,12 @@ pub fn editor(
         let resp = ui.interact(rect, id, Sense::click_and_drag());
         let origin = rect.min;
         let text_x = origin.x + gutter;
+        // Columnas que se ven, para maquetar solo ese tramo de las líneas largas.
+        let cols = (((viewport.min.x - gutter) / char_w).max(0.0) as usize, ((viewport.max.x - gutter) / char_w).max(0.0) as usize + 1);
         let row_at = |y: f32| (((y - origin.y) / lh).floor().max(0.0) as usize).min(rows - 1);
         let char_at = |ui: &egui::Ui, d: &Doc, p: Pos2| {
             let line = line_of_row(&hidden, row_at(p.y));
-            let g = galley(ui, d, line, &font, fg, lh);
-            let col: usize = g.cursor_from_pos(vec2(p.x - text_x, lh * 0.5)).index.into();
+            let col = lay(ui, d, line, &font, fg, lh, char_w, cols).col(p.x - text_x, lh);
             d.text.rope.line_to_char(line) + col.min(line_len(&d.text.rope, line))
         };
 
@@ -256,7 +321,7 @@ pub fn editor(
                     }
                 } else if in_gutter {
                     d.text.select_line(v, d.text.rope.line_to_char(line));
-                } else if folded && p.x > text_x + galley(ui, d, line, &font, fg, lh).size().x + char_w * 0.5 {
+                } else if folded && p.x > text_x + lay(ui, d, line, &font, fg, lh, char_w, cols).x(line_len(&d.text.rope, line)) + char_w * 0.5 {
                     d.text.toggle_fold(v, line); // clic en «⋯»
                     ui.ctx().request_repaint();
                 } else {
@@ -315,8 +380,8 @@ pub fn editor(
             let n = line_len(rope, line);
             let le = ls + n;
             wide = wide.max(n + 1);
-            let g = galley(ui, d, line, &font, fg, lh);
-            let x_of = |col: usize| text_x + g.pos_from_cursor(CCursor::new(col)).min.x;
+            let g = lay(ui, d, line, &font, fg, lh, char_w, cols);
+            let x_of = |col: usize| text_x + g.x(col);
             let span = |a: usize, b: usize, min: f32| {
                 let x0 = x_of(a.max(ls) - ls);
                 Rect::from_min_max(pos2(x0, y), pos2(x_of(b.min(le) - ls).max(x0 + min), y + lh))
@@ -342,7 +407,7 @@ pub fn editor(
             for p in pair.into_iter().flat_map(|(p, q)| [p, q]).filter(|p| (ls..le).contains(p)) {
                 painter.rect_stroke(span(p, p + 1, 4.0), 1.0, Stroke::new(1.0, weak), egui::StrokeKind::Inside);
             }
-            painter.galley(pos2(text_x, y), g.clone(), fg);
+            painter.galley(pos2(text_x + g.x(g.c0), y), g.g.clone(), fg);
 
             // Errores: subrayado y el mensaje al pasar el ratón.
             for (a, b, diag) in diag_spans.iter().filter(|(a, b, _)| *a <= le && *b > ls) {
@@ -356,7 +421,7 @@ pub fn editor(
 
             let folded = hidden.iter().any(|h| h.0 == line + 1);
             if folded {
-                let x = text_x + g.size().x + char_w * 0.6;
+                let x = x_of(n) + char_w * 0.6;
                 let pill = Rect::from_min_size(pos2(x, y + lh * 0.18), vec2(char_w * 2.6, lh * 0.64));
                 painter.rect_filled(pill, lh * 0.32, vis.selection.bg_fill);
                 painter.text(pill.center(), Align2::CENTER_CENTER, "⋯", font.clone(), strong);
@@ -384,7 +449,7 @@ pub fn editor(
 
             // Carácter de una palabra bajo el ratón, para pedir su documentación.
             if let Some(p) = hover.filter(|p| p.x >= text_x && p.y >= y && p.y < y + lh) {
-                let near: usize = g.cursor_from_pos(vec2(p.x - text_x, lh * 0.5)).index.into();
+                let near = g.col(p.x - text_x, lh).min(n);
                 let c = if p.x < x_of(near) { near.checked_sub(1) } else { Some(near) };
                 if let Some(c) = c.filter(|&c| c < n && x_of(c) <= p.x && p.x <= x_of(c + 1)) {
                     hovered = is_word(rope.char(ls + c)).then_some(ls + c);
@@ -395,8 +460,8 @@ pub fn editor(
 
         // Rectángulo del cursor principal, aunque esté fuera de la vista.
         let row = row_of_line(&hidden, cur_line);
-        let g = galley(ui, d, cur_line, &font, fg, lh);
-        let x = text_x + g.pos_from_cursor(CCursor::new(primary.head - d.text.rope.line_to_char(cur_line))).min.x;
+        let g = lay(ui, d, cur_line, &font, fg, lh, char_w, cols);
+        let x = text_x + g.x(primary.head - d.text.rope.line_to_char(cur_line));
         let cursor = Rect::from_min_size(pos2(x, origin.y + row as f32 * lh), vec2(2.0, lh));
         if focused {
             if let Some(t) = &preedit {
@@ -426,14 +491,16 @@ pub fn editor(
             for row in first_row..=last_row {
                 let line = line_of_row(&hidden, row);
                 let a = r.line_to_char(line);
-                starts.push((line, n));
-                text.extend(r.slice(a..a + line_len(r, line)).chars());
+                let (c0, c1) = window(line_len(r, line), cols);
+                starts.push((line, n, c0, c1));
+                text.extend(r.slice(a + c0..a + c1).chars());
                 text.push('\n');
-                n += line_len(r, line) + 1;
+                n += c1 - c0 + 1;
             }
             let at = |p: usize| {
                 let l = r.char_to_line(p);
-                starts.iter().find(|s| s.0 == l).map(|s| CCursor::new(s.1 + p - r.line_to_char(l)))
+                let col = p - r.line_to_char(l);
+                starts.iter().find(|s| s.0 == l && (s.2..=s.3).contains(&col)).map(|s| CCursor::new(s.1 + col - s.2))
             };
             let range = at(primary.anchor).zip(at(primary.head)).map(|(a, h)| egui::text::CCursorRange::two(a, h));
             resp.widget_info(|| egui::WidgetInfo::text_edit(true, &text, &text, ""));
@@ -458,6 +525,16 @@ pub fn editor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_lines_lay_out_only_what_is_seen() {
+        assert_eq!(window(100, (500, 600)), (0, 100), "las cortas, enteras");
+        assert_eq!(window(70_000, (0, 150)), (0, 256));
+        assert_eq!(window(70_000, (1000, 1150)), (768, 1280));
+        assert_eq!(window(70_000, (1010, 1160)), (768, 1280), "un poco de desplazamiento reutiliza el mismo tramo");
+        assert_eq!(window(70_000, (69_990, 70_100)), (69_888, 70_000));
+        assert_eq!(window(3000, (9000, 9100)), (3000, 3000), "más allá del final: tramo vacío");
+    }
 
     #[test]
     fn rows_skip_folded_lines() {
