@@ -1,23 +1,23 @@
 //! Chat de programación con el proveedor y el modelo que elija el usuario, con sus propias API keys.
-//! Anthropic va con su SDK oficial; el resto (OpenAI, Gemini, Mistral, Ollama, OpenRouter…) por su API
-//! compatible con la de OpenAI. Un hilo con su propio runtime de tokio hace las peticiones en streaming y
-//! el bucle de herramientas; la interfaz solo lee eventos.
-//! Leer y buscar se hace sin preguntar; escribir archivos y ejecutar comandos siempre se confirma.
+//! Anthropic va con su SDK oficial; el resto (OpenAI, Gemini, Mistral, Ollama, NVIDIA, OpenRouter…) por su
+//! API compatible con la de OpenAI. Un hilo con su propio runtime de tokio hace las peticiones en streaming
+//! y el bucle de herramientas; la interfaz solo lee eventos.
+//! Lo que puede hacer sin preguntar depende del modo de permisos, que se cambia en cualquier momento.
 
 use anthropic::{Client, types::beta::messages::*};
-pub use forja_config::{Kind, Provider};
+pub use forja_config::{Effort, Kind, Permission, Provider};
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     path::{Component, Path, PathBuf},
-    process::Command,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         mpsc::{Receiver, Sender, channel},
     },
 };
 
-const MAX_TURNS: usize = 25;
+const MAX_TURNS: usize = 40;
 /// Lo que se devuelve como mucho de un archivo o un comando, para no gastar tokens de más.
 const MAX_CHARS: usize = 60_000;
 
@@ -28,10 +28,16 @@ pub enum Event {
     Text(String),
     /// Qué está haciendo (leer, buscar…), para que se vea.
     Note(String),
-    /// Pide permiso para escribir o ejecutar; contestar por `reply`.
-    Ask { what: String, reply: Sender<bool> },
+    /// Pide permiso; `diff` son los cambios de un archivo en formato unificado. Contestar por `reply`.
+    Ask { what: String, diff: Option<String>, reply: Sender<bool> },
+    /// Va a escribir este archivo; esto es lo que tenía antes (`None` = no existía). Para «Deshacer».
+    Before(PathBuf, Option<String>),
     /// Ha escrito este archivo: recargarlo si está abierto.
     Wrote(PathBuf),
+    /// Ejecutar un comando en el terminal de Forja y devolver su salida por `reply` al acabar.
+    Run { command: String, reply: Sender<String> },
+    /// Tokens que ocupa ya la conversación (lo último que se envió más la respuesta).
+    Context(u64),
     /// Turno terminado, con el gasto de tokens.
     Done(String),
     Error(String),
@@ -40,20 +46,41 @@ pub enum Event {
 struct Msg {
     text: String,
     model: String,
+    effort: Effort,
+    /// Resumir la conversación y seguir solo con el resumen, para liberar contexto.
+    compact: bool,
 }
 
 pub struct Agent {
     tx: Sender<Msg>,
     pub rx: Receiver<Event>,
     pub stop: Arc<AtomicBool>,
+    /// Modo de permisos; se puede cambiar mientras trabaja.
+    mode: Arc<AtomicU8>,
     /// Proveedor con el que se empezó la conversación: cambiar de proveedor empieza otra.
     pub provider: String,
+}
+
+fn mode_of(m: &AtomicU8) -> Permission {
+    match m.load(Ordering::Relaxed) {
+        1 => Permission::AcceptEdits,
+        2 => Permission::Auto,
+        3 => Permission::Plan,
+        _ => Permission::Ask,
+    }
 }
 
 /// Conexión con un proveedor. La conversación se guarda en el formato de cada API.
 enum Backend {
     Anthropic(Client, Vec<BetaMessageParam>),
-    OpenAi { http: reqwest::Client, base: String, key: Option<String>, history: Vec<Value> },
+    OpenAi {
+        http: reqwest::Client,
+        base: String,
+        key: Option<String>,
+        history: Vec<Value>,
+        /// Modelos que han rechazado el parámetro de esfuerzo: ya no se les manda.
+        no_effort: HashSet<String>,
+    },
 }
 
 fn backend(p: &Provider, key: Option<String>) -> Result<Backend, String> {
@@ -64,26 +91,37 @@ fn backend(p: &Provider, key: Option<String>) -> Result<Backend, String> {
             base: p.base_url.trim_end_matches('/').to_owned(),
             key,
             history: Vec::new(),
+            no_effort: HashSet::new(),
         },
     })
 }
 
-fn system(root: &Path) -> String {
-    format!(
+fn system(root: &Path, mode: Permission) -> String {
+    let base = format!(
         "Eres un asistente de programación dentro del editor Forja, en Windows. Carpeta del proyecto: {}. \
-         Responde en el idioma del usuario, breve y al grano. Usa las herramientas para leer el código antes de \
-         opinar sobre él. Para cambiar un archivo usa write_file con el contenido completo; el usuario lo aprueba.",
+         Responde en el idioma del usuario, breve y al grano. Lee el código con las herramientas antes de opinar \
+         sobre él. Para cambiar un archivo que ya existe usa edit_file con un fragmento exacto y único; \
+         write_file solo para archivos nuevos o reescrituras completas. Los comandos se ejecutan en cmd de Windows \
+         en el terminal de Forja, a la vista del usuario.",
         root.display()
-    )
+    );
+    if mode == Permission::Plan {
+        base + " MODO PLANIFICACIÓN: no puedes cambiar archivos ni ejecutar comandos. Investiga lo necesario y \
+                termina con un plan numerado, concreto (archivos y cambios), para que el usuario lo apruebe."
+    } else {
+        base
+    }
 }
 
 impl Agent {
-    pub fn start(provider: &Provider, key: Option<String>, root: PathBuf, wake: Wake) -> Result<Agent, String> {
+    pub fn start(provider: &Provider, key: Option<String>, root: PathBuf, permission: Permission, wake: Wake) -> Result<Agent, String> {
         let mut backend = backend(provider, key)?;
         let (tx, cmds) = channel::<Msg>();
         let (events, rx) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let st = stop.clone();
+        let mode = Arc::new(AtomicU8::new(0));
+        let md = mode.clone();
         std::thread::spawn(move || {
             let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
             let emit = |e: Event| {
@@ -92,14 +130,12 @@ impl Agent {
             };
             while let Ok(m) = cmds.recv() {
                 st.store(false, Ordering::Relaxed);
+                let ctx = Ctx { root: &root, stop: &st, mode: &md, emit: &emit };
                 let out = match &mut backend {
-                    Backend::Anthropic(client, history) => {
-                        history.push(BetaMessageParam::user(m.text));
-                        rt.block_on(run_anthropic(client, &m.model, &root, history, &st, &emit))
-                    }
-                    Backend::OpenAi { http, base, key, history } => {
-                        history.push(json!({"role": "user", "content": m.text}));
-                        rt.block_on(run_openai(http, base, key.as_deref(), &m.model, &root, history, &st, &emit))
+                    Backend::Anthropic(client, history) => rt.block_on(run_anthropic(client, &m, history, &ctx)),
+                    Backend::OpenAi { http, base, key, history, no_effort } => {
+                        let api = OpenAi { http, base, key: key.as_deref() };
+                        rt.block_on(run_openai(&api, &m, history, no_effort, &ctx))
                     }
                 };
                 match out {
@@ -108,22 +144,39 @@ impl Agent {
                 }
             }
         });
-        Ok(Agent { tx, rx, stop, provider: provider.name.clone() })
+        let agent = Agent { tx, rx, stop, mode, provider: provider.name.clone() };
+        agent.set_permission(permission);
+        Ok(agent)
     }
 
-    pub fn send(&self, text: String, model: &str) {
-        let _ = self.tx.send(Msg { text, model: model.to_owned() });
+    pub fn set_permission(&self, p: Permission) {
+        let v = match p {
+            Permission::Ask => 0,
+            Permission::AcceptEdits => 1,
+            Permission::Auto => 2,
+            Permission::Plan => 3,
+        };
+        self.mode.store(v, Ordering::Relaxed);
+    }
+
+    pub fn send(&self, text: String, model: &str, effort: Effort) {
+        let _ = self.tx.send(Msg { text, model: model.to_owned(), effort, compact: false });
+    }
+
+    /// Pide al modelo un resumen de la conversación y sigue solo con él.
+    pub fn compact(&self, model: &str) {
+        let _ = self.tx.send(Msg { text: String::new(), model: model.to_owned(), effort: Effort::Low, compact: true });
     }
 }
 
 /// Modelos que ofrece el proveedor con esa clave. Bloquea: llamar desde un hilo aparte.
-pub fn list_models(p: &Provider, key: Option<String>) -> Result<Vec<String>, String> {
+pub fn list_models(p: &Provider, key: Option<String>) -> Result<Vec<(String, Option<u64>)>, String> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     let mut ids = rt.block_on(async {
         match backend(p, key)? {
             Backend::Anthropic(client, _) => {
                 let page = client.models().list(anthropic::types::models::ModelListParams::new().limit(100)).await.map_err(|e| e.to_string())?;
-                Ok::<_, String>(page.data.into_iter().map(|m| m.id).collect::<Vec<_>>())
+                Ok::<_, String>(page.data.into_iter().map(|m| (m.id, m.max_input_tokens.map(|t| t as u64))).collect::<Vec<_>>())
             }
             Backend::OpenAi { http, base, key, .. } => {
                 let mut req = http.get(format!("{base}/models"));
@@ -139,13 +192,14 @@ pub fn list_models(p: &Provider, key: Option<String>) -> Result<Vec<String>, Str
     Ok(ids)
 }
 
-/// `data[].id` de la respuesta de /models; Gemini los da como "models/…" y así no se aceptan de vuelta.
-fn model_ids(v: &Value) -> Vec<String> {
+/// `data[].id` de la respuesta de /models (Gemini los da como "models/…" y así no se aceptan de vuelta) y el
+/// tamaño de contexto si lo dice (cada proveedor lo llama de una forma).
+fn model_ids(v: &Value) -> Vec<(String, Option<u64>)> {
     let data = v["data"].as_array().map_or(&[][..], |a| a);
+    let ctx = |m: &Value| ["context_length", "context_window", "max_context_length", "max_model_len", "max_input_tokens"].iter().find_map(|k| m[*k].as_u64());
     data.iter()
-        .filter_map(|m| m["id"].as_str())
-        .map(|id| id.trim_start_matches("models/").to_owned())
-        .filter(|id| is_chat_model(id))
+        .filter_map(|m| Some((m["id"].as_str()?.trim_start_matches("models/").to_owned(), ctx(m))))
+        .filter(|(id, _)| is_chat_model(id))
         .collect()
 }
 
@@ -172,53 +226,96 @@ async fn checked(r: reqwest::Result<reqwest::Response>) -> Result<String, String
     }
 }
 
-async fn run_anthropic(
-    client: &Client,
-    model: &str,
-    root: &Path,
-    history: &mut Vec<BetaMessageParam>,
-    stop: &AtomicBool,
-    emit: &impl Fn(Event),
-) -> Result<String, String> {
+
+/// Lo que necesitan el bucle y las herramientas.
+struct Ctx<'a, E: Fn(Event)> {
+    root: &'a Path,
+    stop: &'a AtomicBool,
+    mode: &'a AtomicU8,
+    emit: &'a E,
+}
+
+struct OpenAi<'a> {
+    http: &'a reqwest::Client,
+    base: &'a str,
+    key: Option<&'a str>,
+}
+
+const COMPACT: &str = "Resume esta conversación para poder seguirla sin el historial: objetivo, decisiones, \
+    archivos tocados y qué falta. Solo el resumen, sin herramientas.";
+
+fn summary_msg(s: &str) -> String {
+    format!("Resumen de la conversación hasta ahora (el historial se ha recortado para liberar contexto):\n\n{s}")
+}
+
+fn read_only(mode: Permission) -> bool {
+    mode == Permission::Plan
+}
+
+async fn run_anthropic<E: Fn(Event)>(client: &Client, m: &Msg, history: &mut Vec<BetaMessageParam>, ctx: &Ctx<'_, E>) -> Result<String, String> {
+    history.push(BetaMessageParam::user(if m.compact { COMPACT.to_owned() } else { m.text.clone() }));
+    let effort = match m.effort {
+        Effort::Low => BetaEffortLevel::Low,
+        Effort::Medium => BetaEffortLevel::Medium,
+        Effort::High => BetaEffortLevel::High,
+        Effort::Max => BetaEffortLevel::Max,
+    };
     let (mut input, mut output, mut cached) = (0, 0, 0);
     for _ in 0..MAX_TURNS {
-        let mut params = MessageCreateParams::new(model.to_owned(), history.clone(), 64000)
-            .system(system(root))
+        let mode = mode_of(ctx.mode);
+        let mut params = MessageCreateParams::new(m.model.clone(), history.clone(), 64000)
+            .system(system(ctx.root, mode))
             .cache_control(BetaCacheControlEphemeral::new())
-            .output_config(BetaOutputConfig::new().effort(BetaEffortLevel::Medium))
-            .add_tool(BetaTool::for_type::<PathIn>("read_file").description(TOOLS[0].1))
-            .add_tool(BetaTool::for_type::<PathIn>("list_dir").description(TOOLS[1].1))
-            .add_tool(BetaTool::for_type::<SearchIn>("search").description(TOOLS[2].1))
-            .add_tool(BetaTool::for_type::<WriteIn>("write_file").description(TOOLS[3].1))
-            .add_tool(BetaTool::for_type::<RunIn>("run_command").description(TOOLS[4].1));
+            .output_config(BetaOutputConfig::new().effort(effort.clone()));
+        if !m.compact {
+            params = params
+                .add_tool(BetaTool::for_type::<PathIn>("read_file").description(TOOLS[0].1))
+                .add_tool(BetaTool::for_type::<PathIn>("list_dir").description(TOOLS[1].1))
+                .add_tool(BetaTool::for_type::<SearchIn>("search").description(TOOLS[2].1));
+            if !read_only(mode) {
+                params = params
+                    .add_tool(BetaTool::for_type::<EditIn>("edit_file").description(TOOLS[3].1))
+                    .add_tool(BetaTool::for_type::<WriteIn>("write_file").description(TOOLS[4].1))
+                    .add_tool(BetaTool::for_type::<RunIn>("run_command").description(TOOLS[5].1));
+            }
+        }
         // Si el modelo rechaza la petición, la API la repite con otro (no hay alternativa para Haiku).
-        if !model.contains("haiku") {
+        if !m.model.contains("haiku") {
             params = params.add_beta("server-side-fallback-2026-07-01").fallbacks(BetaFallbacksParam::Default);
         }
         let mut stream = client.beta().messages().create_stream(&params).accumulate().await.map_err(|e| e.to_string())?;
         while let Some(ev) = stream.try_next().await.map_err(|e| e.to_string())? {
-            if stop.load(Ordering::Relaxed) {
+            if ctx.stop.load(Ordering::Relaxed) {
                 return Ok("parado".into());
             }
-            if let Some(t) = ev.text_delta() {
-                emit(Event::Text(t.to_owned()));
+            if let Some(t) = ev.text_delta().filter(|_| !m.compact) {
+                (ctx.emit)(Event::Text(t.to_owned()));
             }
         }
         let mut reply = stream.final_message().await.map_err(|e| e.to_string())?;
-        input += reply.usage.input_tokens;
-        output += reply.usage.output_tokens;
-        cached += reply.usage.cache_read_input_tokens.unwrap_or(0);
+        let u = &reply.usage;
+        let (read, made) = (u.cache_read_input_tokens.unwrap_or(0), u.cache_creation_input_tokens.unwrap_or(0));
+        input += u.input_tokens;
+        output += u.output_tokens;
+        cached += read;
+        (ctx.emit)(Event::Context((u.input_tokens + read + made + u.output_tokens).max(0) as u64));
         // Lo anterior a un bloque `fallback` es del modelo que rechazó: fuera.
         if let Some(i) = reply.content.iter().position(|b| b.kind() == "fallback") {
             reply.content.drain(..i);
         }
         reply.content.retain(|b| !matches!(b, BetaContentBlock::Text(t) if t.text.is_empty()));
+        if m.compact {
+            let text: String = reply.content.iter().filter_map(|b| if let BetaContentBlock::Text(t) = b { Some(t.text.as_str()) } else { None }).collect();
+            *history = vec![BetaMessageParam::user(summary_msg(&text))];
+            (ctx.emit)(Event::Note("Conversación resumida: se sigue con el resumen.".into()));
+            return Ok(format!("resumen: {output} tokens"));
+        }
         let stop_reason = reply.stop_reason.clone();
         match stop_reason {
             Some(BetaStopReason::ToolUse) => {
                 let results: Vec<_> = reply
                     .tool_uses()
-                    .map(|c| match tool(&c.name, c.input.clone(), root, emit) {
+                    .map(|c| match tool(&c.name, c.input.clone(), ctx) {
                         Ok(text) => c.result(text),
                         Err(e) => c.error_result(e),
                     })
@@ -239,26 +336,30 @@ async fn run_anthropic(
     Err(format!("sin respuesta final tras {MAX_TURNS} pasos"))
 }
 
-const TOOLS: [(&str, &str); 5] = [
+const TOOLS: [(&str, &str); 6] = [
     ("read_file", "Lee un archivo de texto del proyecto"),
     ("list_dir", "Lista una carpeta del proyecto (\".\" es la raíz)"),
     ("search", "Busca un texto en los archivos del proyecto"),
-    ("write_file", "Crea o reemplaza un archivo con el contenido completo"),
-    ("run_command", "Ejecuta un comando de cmd en la carpeta del proyecto"),
+    ("edit_file", "Cambia un fragmento de un archivo: old_text tiene que aparecer exactamente una vez"),
+    ("write_file", "Crea un archivo o lo reemplaza entero"),
+    ("run_command", "Ejecuta un comando de cmd en la carpeta del proyecto, en el terminal de Forja"),
 ];
 
 /// Las herramientas en el formato de OpenAI. Sin `$schema` ni `title`: Gemini los rechaza.
-fn openai_tools() -> Value {
+fn openai_tools(read_only: bool) -> Value {
     let schemas = [
         schemars::schema_for!(PathIn),
         schemars::schema_for!(PathIn),
         schemars::schema_for!(SearchIn),
+        schemars::schema_for!(EditIn),
         schemars::schema_for!(WriteIn),
         schemars::schema_for!(RunIn),
     ];
+    let n = if read_only { 3 } else { TOOLS.len() };
     let list: Vec<_> = TOOLS
         .iter()
         .zip(schemas)
+        .take(n)
         .map(|((name, desc), s)| {
             let mut p = serde_json::to_value(s).unwrap_or_default();
             if let Some(o) = p.as_object_mut() {
@@ -309,52 +410,78 @@ impl Turn {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_openai(
-    http: &reqwest::Client,
-    base: &str,
-    key: Option<&str>,
-    model: &str,
-    root: &Path,
-    history: &mut Vec<Value>,
-    stop: &AtomicBool,
-    emit: &impl Fn(Event),
-) -> Result<String, String> {
-    let (mut input, mut output) = (0, 0);
-    let tools = openai_tools();
-    for _ in 0..MAX_TURNS {
-        let mut messages = vec![json!({"role": "system", "content": system(root)})];
-        messages.extend(history.iter().cloned());
-        let body = json!({"model": model, "messages": messages, "tools": tools, "stream": true, "stream_options": {"include_usage": true}});
-        let mut req = http.post(format!("{base}/chat/completions")).header("content-type", "application/json").body(body.to_string());
-        if let Some(k) = key {
-            req = req.bearer_auth(k);
+
+/// Una petición en streaming a /chat/completions; el texto se va mandando a la interfaz si `show`.
+async fn call<E: Fn(Event)>(api: &OpenAi<'_>, body: &Value, show: bool, ctx: &Ctx<'_, E>) -> Result<Option<Turn>, String> {
+    let mut req = api.http.post(format!("{}/chat/completions", api.base)).header("content-type", "application/json").body(body.to_string());
+    if let Some(k) = api.key {
+        req = req.bearer_auth(k);
+    }
+    let mut resp = req.send().await.map_err(|e| format!("sin conexión: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(checked(Ok(resp)).await.unwrap_err());
+    }
+    let mut turn = Turn::default();
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        if ctx.stop.load(Ordering::Relaxed) {
+            return Ok(None);
         }
-        let mut resp = req.send().await.map_err(|e| format!("sin conexión: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(checked(Ok(resp)).await.unwrap_err());
-        }
-        let mut turn = Turn::default();
-        let mut buf = Vec::new();
-        while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
-            if stop.load(Ordering::Relaxed) {
-                return Ok("parado".into());
-            }
-            buf.extend_from_slice(&chunk);
-            // Solo líneas completas: un carácter UTF-8 puede llegar partido entre dos trozos.
-            while let Some(i) = buf.iter().position(|&b| b == b'\n') {
-                let line: Vec<u8> = buf.drain(..=i).collect();
-                let line = String::from_utf8_lossy(&line);
-                let Some(data) = line.trim().strip_prefix("data:") else { continue };
-                if let Ok(v) = serde_json::from_str::<Value>(data.trim()) {
-                    if let Some(t) = turn.merge(&v) {
-                        emit(Event::Text(t));
-                    }
+        buf.extend_from_slice(&chunk);
+        // Solo líneas completas: un carácter UTF-8 puede llegar partido entre dos trozos.
+        while let Some(i) = buf.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = buf.drain(..=i).collect();
+            let line = String::from_utf8_lossy(&line);
+            let Some(data) = line.trim().strip_prefix("data:") else { continue };
+            if let Ok(v) = serde_json::from_str::<Value>(data.trim()) {
+                if let Some(t) = turn.merge(&v).filter(|_| show) {
+                    (ctx.emit)(Event::Text(t));
                 }
             }
         }
-        if let Some((i, o)) = turn.usage {
-            (input, output) = (input + i, output + o);
+    }
+    Ok(Some(turn))
+}
+
+async fn run_openai<E: Fn(Event)>(api: &OpenAi<'_>, m: &Msg, history: &mut Vec<Value>, no_effort: &mut HashSet<String>, ctx: &Ctx<'_, E>) -> Result<String, String> {
+    history.push(json!({"role": "user", "content": if m.compact { COMPACT } else { m.text.as_str() }}));
+    let effort = match m.effort {
+        Effort::Low => "low",
+        Effort::Medium => "medium",
+        Effort::High | Effort::Max => "high",
+    };
+    let (mut input, mut output) = (0, 0);
+    for _ in 0..MAX_TURNS {
+        let mode = mode_of(ctx.mode);
+        let mut messages = vec![json!({"role": "system", "content": system(ctx.root, mode)})];
+        messages.extend(history.iter().cloned());
+        let mut body = json!({"model": m.model, "messages": messages, "stream": true, "stream_options": {"include_usage": true}});
+        if !m.compact {
+            body["tools"] = openai_tools(read_only(mode));
+        }
+        let with_effort = !no_effort.contains(&m.model);
+        if with_effort {
+            body["reasoning_effort"] = json!(effort);
+        }
+        let turn = match call(api, &body, !m.compact, ctx).await {
+            // Muchos modelos no aceptan el esfuerzo: se repite sin él y no se les vuelve a mandar.
+            Err(e) if with_effort && (e.starts_with("400") || e.starts_with("422")) => {
+                no_effort.insert(m.model.clone());
+                (ctx.emit)(Event::Note("Este modelo no admite ajustar el esfuerzo: sigue sin ese ajuste.".into()));
+                body.as_object_mut().unwrap().remove("reasoning_effort");
+                call(api, &body, !m.compact, ctx).await?
+            }
+            r => r?,
+        };
+        let Some(turn) = turn else { return Ok("parado".into()) };
+        // Si el proveedor no dice el gasto, se estima (unos 4 caracteres por token).
+        let (i, o) = turn.usage.unwrap_or(((body["messages"].to_string().len() / 4) as u64, (turn.text.len() / 4) as u64));
+        (input, output) = (input + i, output + o);
+        (ctx.emit)(Event::Context(i + o));
+        if m.compact {
+            *history = vec![json!({"role": "user", "content": summary_msg(&turn.text)})];
+            (ctx.emit)(Event::Note("Conversación resumida: se sigue con el resumen.".into()));
+            return Ok(format!("resumen: {o} tokens"));
         }
         let mut msg = json!({"role": "assistant", "content": turn.text});
         if turn.calls.is_empty() {
@@ -370,7 +497,7 @@ async fn run_openai(
         history.push(msg);
         for (id, name, args) in turn.calls {
             let input = serde_json::from_str(if args.trim().is_empty() { "{}" } else { &args }).unwrap_or(Value::Null);
-            let content = tool(&name, input, root, emit).unwrap_or_else(|e| format!("Error: {e}"));
+            let content = tool(&name, input, ctx).unwrap_or_else(|e| format!("Error: {e}"));
             history.push(json!({"role": "tool", "tool_call_id": id, "content": content}));
         }
     }
@@ -390,6 +517,16 @@ struct SearchIn {
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
+struct EditIn {
+    /// Ruta relativa a la carpeta del proyecto
+    path: String,
+    /// Fragmento exacto que hay ahora en el archivo (con su sangría); tiene que aparecer una sola vez
+    old_text: String,
+    /// Texto que lo sustituye
+    new_text: String,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 struct WriteIn {
     /// Ruta relativa a la carpeta del proyecto
     path: String,
@@ -403,9 +540,9 @@ struct RunIn {
     command: String,
 }
 
-fn ask(emit: &impl Fn(Event), what: String) -> bool {
+fn ask<E: Fn(Event)>(ctx: &Ctx<'_, E>, what: String, diff: Option<String>) -> bool {
     let (reply, answer) = channel();
-    emit(Event::Ask { what, reply });
+    (ctx.emit)(Event::Ask { what, diff, reply });
     answer.recv().unwrap_or(false)
 }
 
@@ -413,47 +550,91 @@ fn parse<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, String> {
     serde_json::from_value(v).map_err(|e| format!("argumentos no válidos: {e}"))
 }
 
+/// Cambia `old` por `new` en `text` si aparece exactamente una vez.
+fn replace_once(text: &str, old: &str, new: &str) -> Result<String, String> {
+    match text.matches(old).count() {
+        1 => Ok(text.replacen(old, new, 1)),
+        0 => Err("old_text no está en el archivo: léelo y copia el fragmento exacto, con su sangría".into()),
+        n => Err(format!("old_text aparece {n} veces: añade líneas de alrededor para que sea único")),
+    }
+}
+
+/// Diferencias en formato unificado, recortadas para que quepan en la ventana de permiso.
+fn diff(path: &str, old: &str, new: &str) -> String {
+    let d = similar::TextDiff::from_lines(old, new);
+    let text = d.unified_diff().context_radius(3).header(path, path).to_string();
+    let mut lines: Vec<&str> = text.lines().take(400).collect();
+    if text.lines().count() > 400 {
+        lines.push("…");
+    }
+    lines.join("\n")
+}
+
+/// Escribe un cambio del agente: pide permiso si el modo lo exige y avisa a la interfaz antes y después.
+fn write_change<E: Fn(Event)>(ctx: &Ctx<'_, E>, rel: &str, p: &Path, old: Option<String>, new: &str) -> Result<String, String> {
+    let what = match &old {
+        Some(_) => format!("Cambiar {rel}"),
+        None => format!("Crear {rel} ({} líneas)", new.lines().count()),
+    };
+    let d = diff(rel, old.as_deref().unwrap_or(""), new);
+    if mode_of(ctx.mode) == Permission::Ask && !ask(ctx, what, Some(d)) {
+        return Err("el usuario lo ha rechazado".into());
+    }
+    (ctx.emit)(Event::Before(p.to_path_buf(), old));
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(p, new).map_err(|e| e.to_string())?;
+    (ctx.emit)(Event::Wrote(p.to_path_buf()));
+    Ok("hecho".into())
+}
+
 /// Ejecuta una herramienta pedida por el modelo, sea cual sea el proveedor.
-fn tool(name: &str, input: Value, root: &Path, emit: &impl Fn(Event)) -> Result<String, String> {
+fn tool<E: Fn(Event)>(name: &str, input: Value, ctx: &Ctx<'_, E>) -> Result<String, String> {
+    let mode = mode_of(ctx.mode);
+    let root = ctx.root;
+    if read_only(mode) && !matches!(name, "read_file" | "list_dir" | "search") {
+        return Err("modo planificación: solo se puede leer. Propón el cambio en el plan".into());
+    }
     match name {
         "read_file" | "list_dir" => {
             let i: PathIn = parse(input)?;
             let p = inside(root, &i.path).ok_or("ruta fuera del proyecto")?;
-            emit(Event::Note(format!("Leyendo {}", i.path)));
+            (ctx.emit)(Event::Note(format!("Leyendo {}", i.path)));
             if name == "read_file" { read(&p) } else { list(&p) }
         }
         "search" => {
             let i: SearchIn = parse(input)?;
-            emit(Event::Note(format!("Buscando «{}»", i.text)));
+            (ctx.emit)(Event::Note(format!("Buscando «{}»", i.text)));
             let mut hits = Vec::new();
             search(root, root, &i.text.to_lowercase(), &mut hits);
             Ok(if hits.is_empty() { "sin resultados".into() } else { hits.join("\n") })
+        }
+        "edit_file" => {
+            let i: EditIn = parse(input)?;
+            let p = inside(root, &i.path).ok_or("ruta fuera del proyecto")?;
+            let old = std::fs::read_to_string(&p).map_err(|e| format!("no se pudo leer {}: {e}", i.path))?;
+            // Los archivos de Windows pueden venir con CRLF; el modelo escribe con LF.
+            let crlf = old.contains("\r\n");
+            let norm = |s: &str| if crlf { s.replace("\r\n", "\n").replace('\n', "\r\n") } else { s.to_owned() };
+            let new = replace_once(&old, &norm(&i.old_text), &norm(&i.new_text))?;
+            write_change(ctx, &i.path, &p, Some(old), &new)
         }
         "write_file" => {
             let i: WriteIn = parse(input)?;
             let p = inside(root, &i.path).ok_or("ruta fuera del proyecto")?;
             let old = std::fs::read_to_string(&p).ok();
-            let what = match &old {
-                Some(o) => format!("Reemplazar {} ({} → {} líneas)", i.path, o.lines().count(), i.content.lines().count()),
-                None => format!("Crear {} ({} líneas)", i.path, i.content.lines().count()),
-            };
-            if !ask(emit, format!("{what}\n\n{}", preview(&i.content))) {
-                return Err("el usuario lo ha rechazado".into());
-            }
-            if let Some(dir) = p.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(&p, &i.content).map_err(|e| e.to_string())?;
-            emit(Event::Wrote(p));
-            Ok("escrito".into())
+            write_change(ctx, &i.path, &p, old, &i.content)
         }
         "run_command" => {
             let i: RunIn = parse(input)?;
-            if !ask(emit, format!("Ejecutar en la carpeta del proyecto:\n\n{}", i.command)) {
+            if mode != Permission::Auto && !ask(ctx, format!("Ejecutar en el terminal de Forja:\n\n{}", i.command), None) {
                 return Err("el usuario lo ha rechazado".into());
             }
-            emit(Event::Note(format!("Ejecutando {}", i.command)));
-            run_command(root, &i.command)
+            let (reply, answer) = channel();
+            (ctx.emit)(Event::Run { command: i.command, reply });
+            // La interfaz contesta cuando el proceso acaba (o el usuario lo para desde el terminal).
+            answer.recv().map(cut).map_err(|_| "el terminal se cerró antes de acabar".to_string())
         }
         name => Err(format!("herramienta desconocida: {name}")),
     }
@@ -515,32 +696,6 @@ fn search(root: &Path, dir: &Path, needle: &str, hits: &mut Vec<String>) {
             }
         }
     }
-}
-
-fn preview(content: &str) -> String {
-    let mut p: String = content.lines().take(40).collect::<Vec<_>>().join("\n");
-    if content.lines().count() > 40 {
-        p.push_str("\n…");
-    }
-    p
-}
-
-// shortcut: sin límite de tiempo; un comando que no acaba deja al agente esperando (el botón Parar no lo mata).
-fn run_command(root: &Path, cmd: &str) -> Result<String, String> {
-    let mut c = Command::new("cmd");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        c.args(["/D", "/C"]).raw_arg(format!("chcp 65001 >nul & {cmd}")).creation_flags(0x0800_0000);
-    }
-    let out = c.current_dir(root).stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string())?;
-    let text = format!(
-        "código {}\n{}{}",
-        out.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    Ok(cut(text))
 }
 
 /// API keys en el Administrador de credenciales de Windows, una por proveedor: nunca en un archivo ni en los logs.
@@ -624,14 +779,27 @@ mod tests {
     }
 
     #[test]
+    fn edits_once_and_diffs() {
+        assert_eq!(replace_once("a b a", "b", "c").unwrap(), "a c a");
+        assert!(replace_once("a b a", "a", "x").unwrap_err().contains("2 veces"));
+        assert!(replace_once("abc", "z", "x").is_err());
+        let d = diff("f.txt", "uno\ndos\n", "uno\nDOS\n");
+        assert!(d.contains("-dos") && d.contains("+DOS"), "{d}");
+    }
+
+    #[test]
     fn tool_schemas_have_no_schema_keys() {
-        let t = openai_tools();
-        assert_eq!(t.as_array().unwrap().len(), 5);
-        let p = &t[3]["function"]["parameters"];
+        assert_eq!(openai_tools(true).as_array().unwrap().len(), 3, "planificación: solo lectura");
+        let t = openai_tools(false);
+        assert_eq!(t.as_array().unwrap().len(), 6);
+        assert!(t[3]["function"]["parameters"]["properties"]["old_text"].is_object());
+        let p = &t[4]["function"]["parameters"];
         assert!(p.get("$schema").is_none() && p.get("title").is_none());
         assert!(p["properties"]["content"].is_object());
         let ids = model_ids(&serde_json::json!({"data": [{"id": "models/gemini-x"}, {"id": "gpt-y"}, {"id": "nvidia/nv-embedqa-mistral-7b-v2"}, {"id": "nvidia/nemotron-3.5-embed-1b"}, {"id": "qwen/qwen4-35b-a3b"}]}));
-        assert_eq!(ids, ["gemini-x", "gpt-y", "qwen/qwen4-35b-a3b"]);
+        assert_eq!(ids.iter().map(|i| i.0.as_str()).collect::<Vec<_>>(), ["gemini-x", "gpt-y", "qwen/qwen4-35b-a3b"]);
+        let ids = model_ids(&serde_json::json!({"data": [{"id": "x", "context_length": 32768}]}));
+        assert_eq!(ids, [("x".to_owned(), Some(32768))]);
     }
 
     /// Prueba de verdad con un proveedor de los ajustes y su clave guardada (gasta tokens):
@@ -645,8 +813,8 @@ mod tests {
         let dir = std::env::temp_dir().join("forja_test_real");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("dato.txt"), "La clave secreta del test es: albaricoque\n").unwrap();
-        let agent = Agent::start(&p, key::load(&name), dir, Arc::new(|| {})).unwrap();
-        agent.send("Lee el archivo dato.txt con tus herramientas y dime solo la palabra que hay tras los dos puntos.".into(), &std::env::var("FORJA_MODEL").unwrap());
+        let agent = Agent::start(&p, key::load(&name), dir, Permission::Ask, Arc::new(|| {})).unwrap();
+        agent.send("Lee el archivo dato.txt con tus herramientas y dime solo la palabra que hay tras los dos puntos.".into(), &std::env::var("FORJA_MODEL").unwrap(), Effort::Low);
         let (mut text, mut used_tool) = (String::new(), false);
         loop {
             match agent.rx.recv_timeout(std::time::Duration::from_secs(180)).expect("sin respuesta en 3 minutos") {
@@ -661,11 +829,50 @@ mod tests {
                 }
                 Event::Error(e) => panic!("error: {e}"),
                 Event::Ask { reply, .. } => _ = reply.send(false),
-                Event::Wrote(_) => {}
+                Event::Run { reply, .. } => _ = reply.send(String::new()),
+                Event::Wrote(_) | Event::Before(..) | Event::Context(_) => {}
             }
         }
         assert!(used_tool, "no usó la herramienta");
         assert!(text.to_lowercase().contains("albaricoque"), "{text}");
+    }
+
+    /// Igual que `real_provider`, pero en modo automático: tiene que editar un archivo y ejecutar un comando.
+    #[test]
+    #[ignore]
+    fn real_agent_edits_and_runs() {
+        let s = forja_config::Settings::load();
+        let name = std::env::var("FORJA_PROVIDER").unwrap();
+        let p = s.providers.iter().find(|p| p.name == name).expect("proveedor en ajustes.json").clone();
+        let dir = std::env::temp_dir().join("forja_test_agente");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("saludo.txt"), "linea 1\nHola mundo\nlinea 3\n").unwrap();
+        let agent = Agent::start(&p, key::load(&name), dir.clone(), Permission::Auto, Arc::new(|| {})).unwrap();
+        agent.send("En saludo.txt cambia «mundo» por «Forja» con edit_file. Después ejecuta el comando `type saludo.txt` y dime qué muestra.".into(), &std::env::var("FORJA_MODEL").unwrap(), Effort::Low);
+        let (mut before, mut ran) = (false, false);
+        loop {
+            match agent.rx.recv_timeout(std::time::Duration::from_secs(240)).expect("sin respuesta") {
+                Event::Before(..) => before = true,
+                Event::Run { command, reply } => {
+                    ran = true;
+                    println!("comando: {command}");
+                    let out = std::process::Command::new("cmd").args(["/C", &command]).current_dir(&dir).output().unwrap();
+                    let _ = reply.send(String::from_utf8_lossy(&out.stdout).into_owned());
+                }
+                Event::Note(n) => println!("nota: {n}"),
+                Event::Context(n) => println!("contexto: {n}"),
+                Event::Done(u) => {
+                    println!("uso: {u}");
+                    break;
+                }
+                Event::Error(e) => panic!("error: {e}"),
+                Event::Ask { .. } => panic!("en modo automático no debe preguntar"),
+                Event::Text(_) | Event::Wrote(_) => {}
+            }
+        }
+        assert!(before && ran, "editó: {before}, ejecutó: {ran}");
+        assert_eq!(std::fs::read_to_string(dir.join("saludo.txt")).unwrap(), "linea 1\nHola Forja\nlinea 3\n");
     }
 
     #[cfg(windows)]

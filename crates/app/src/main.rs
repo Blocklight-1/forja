@@ -233,7 +233,7 @@ struct ModelsPage {
     url: String,
     key: String,
     /// Proveedores cuyos modelos se están pidiendo.
-    loading: Vec<(String, Slot<Result<Vec<String>, String>>)>,
+    loading: Vec<(String, Slot<Result<Vec<(String, Option<u64>)>, String>>)>,
     notes: HashMap<String, String>,
 }
 
@@ -324,7 +324,17 @@ struct Chat {
     with_file: bool,
     busy: bool,
     usage: String,
-    ask: Option<(String, std::sync::mpsc::Sender<bool>)>,
+    /// Permiso pendiente: qué, diferencias (si es un archivo) y por dónde contestar.
+    ask: Option<(String, Option<String>, std::sync::mpsc::Sender<bool>)>,
+    /// Tokens que ocupa la conversación según la última respuesta.
+    context: u64,
+    /// Archivos que el agente ha cambiado en la última respuesta y lo que tenían antes (`None` = no existía).
+    undo: Vec<(PathBuf, Option<String>)>,
+    /// Comandos del agente en el terminal: título del proceso y por dónde devolver su salida.
+    runs: Vec<(String, std::sync::mpsc::Sender<String>)>,
+    run_n: usize,
+    /// La última respuesta fue un plan (modo planificación) y se puede aprobar.
+    plan_ready: bool,
 }
 
 #[derive(Clone)]
@@ -792,7 +802,7 @@ impl App {
         if self.chat.agent.is_none() {
             let root = self.root.clone().or_else(|| self.docs.get(self.active).map(|d| forja_lsp::project_root(&d.path, None)));
             let key = forja_agent::key::load(&prov);
-            match forja_agent::Agent::start(&provider, key, root.unwrap_or_else(|| ".".into()), self.lsp.wake.clone()) {
+            match forja_agent::Agent::start(&provider, key, root.unwrap_or_else(|| ".".into()), self.settings.permission, self.lsp.wake.clone()) {
                 Ok(a) => self.chat.agent = Some(a),
                 Err(e) => return self.chat.msgs.push((Who::Note, format!("Error: {e}"))),
             }
@@ -803,8 +813,50 @@ impl App {
             prompt = format!("Archivo abierto: {}\n```\n{}\n```\n\n{text}", d.path.display(), d.text);
         }
         self.chat.msgs.push((Who::User, text));
-        self.chat.busy = true;
-        self.chat.agent.as_ref().unwrap().send(prompt, &model);
+        (self.chat.busy, self.chat.plan_ready) = (true, false);
+        self.chat.undo.clear();
+        self.chat.agent.as_ref().unwrap().send(prompt, &model, self.settings.effort);
+    }
+
+    /// Devuelve al agente la salida de sus comandos cuando acaban en el terminal.
+    fn agent_runs(&mut self) {
+        let procs = &self.procs;
+        self.chat.runs.retain(|(title, reply)| match procs.iter().find(|p| &p.title == title) {
+            Some(p) if p.running() => true,
+            Some(p) => {
+                let out = format!("código de salida {}\n{}", p.exit.unwrap_or(-1), p.lines.join("\n"));
+                let _ = reply.send(out);
+                false
+            }
+            None => {
+                let _ = reply.send("el usuario cerró el terminal antes de que acabara".into());
+                false
+            }
+        });
+    }
+
+    /// Deja los archivos como estaban antes de la última respuesta del agente.
+    fn agent_undo(&mut self) {
+        let n = self.chat.undo.len();
+        for (path, old) in std::mem::take(&mut self.chat.undo) {
+            let r = match old {
+                Some(text) => fs::write(&path, text),
+                None => fs::remove_file(&path),
+            };
+            if let Err(e) = r {
+                error(&format!("No se pudo deshacer {}: {e}", path.display()));
+            }
+        }
+        self.reload_clean();
+        self.toasts.add(format!("Deshechos los cambios del agente en {n} archivos"));
+    }
+
+    fn set_permission(&mut self, p: forja_config::Permission) {
+        self.settings.permission = p;
+        if let Some(a) = &self.chat.agent {
+            a.set_permission(p);
+        }
+        let _ = self.settings.save();
     }
 
     fn chat_events(&mut self) {
@@ -817,7 +869,19 @@ impl App {
                     _ => self.chat.msgs.push((Who::Model, t)),
                 },
                 forja_agent::Event::Note(n) => self.chat.msgs.push((Who::Note, n)),
-                forja_agent::Event::Ask { what, reply } => self.chat.ask = Some((what, reply)),
+                forja_agent::Event::Ask { what, diff, reply } => self.chat.ask = Some((what, diff, reply)),
+                forja_agent::Event::Before(path, old) => {
+                    if !self.chat.undo.iter().any(|(p, _)| *p == path) {
+                        self.chat.undo.push((path, old));
+                    }
+                }
+                forja_agent::Event::Run { command, reply } => {
+                    self.chat.run_n += 1;
+                    let title = format!("Agente {}: {command}", self.chat.run_n);
+                    self.run(&title, &command);
+                    self.chat.runs.push((title, reply));
+                }
+                forja_agent::Event::Context(n) => self.chat.context = n,
                 forja_agent::Event::Wrote(path) => {
                     if let Some(d) = self.docs.iter_mut().find(|d| d.path == path) {
                         if d.dirty {
@@ -831,7 +895,10 @@ impl App {
                     }
                     self.dirs.clear();
                 }
-                forja_agent::Event::Done(u) => (self.chat.busy, self.chat.usage) = (false, u),
+                forja_agent::Event::Done(u) => {
+                    (self.chat.busy, self.chat.usage) = (false, u);
+                    self.chat.plan_ready = self.settings.permission == forja_config::Permission::Plan;
+                }
                 forja_agent::Event::Error(e) => {
                     self.chat.busy = false;
                     self.chat.msgs.push((Who::Note, format!("Error: {e}")));
@@ -878,9 +945,70 @@ impl App {
         if open_models {
             self.exec(Cmd::Models);
         }
+        use forja_config::{Effort, Permission};
+        let modes = [
+            (Permission::Ask, ph::SHIELD_CHECK, "Preguntar siempre", "Lee libre; pide permiso para escribir y ejecutar"),
+            (Permission::AcceptEdits, ph::PENCIL_SIMPLE, "Aceptar ediciones", "Escribe sin preguntar; los comandos piden permiso"),
+            (Permission::Auto, ph::LIGHTNING, "Automático", "Hace todo sin preguntar"),
+            (Permission::Plan, ph::LIST_CHECKS, "Planificación", "Solo lee y propone un plan para aprobar"),
+        ];
+        let mut mode = self.settings.permission;
+        let mut effort = self.settings.effort;
+        ui.horizontal(|ui| {
+            let (_, icon, name, _) = modes.iter().find(|m| m.0 == mode).unwrap();
+            egui::ComboBox::from_id_salt("permisos").selected_text(format!("{icon} {name}")).show_ui(ui, |ui| {
+                for (m, icon, name, tip) in modes {
+                    ui.selectable_value(&mut mode, m, format!("{icon}  {name}")).on_hover_text(tip);
+                }
+            });
+            ui.label(egui::RichText::new(ph::GAUGE).weak()).on_hover_text("Esfuerzo: cuánto piensa el modelo antes de responder");
+            for (e, name) in [(Effort::Low, "Bajo"), (Effort::Medium, "Medio"), (Effort::High, "Alto"), (Effort::Max, "Máx.")] {
+                ui.selectable_value(&mut effort, e, name);
+            }
+        });
+        if mode != self.settings.permission {
+            self.set_permission(mode);
+        }
+        if effort != self.settings.effort {
+            self.settings.effort = effort;
+            let _ = self.settings.save();
+        }
+        // Contexto ocupado frente al máximo del modelo.
+        let max = self.chat.model.as_ref().map_or(forja_config::DEFAULT_CONTEXT, |(p, m)| self.settings.context_of(p, m));
+        let used = self.chat.context;
+        let frac = (used as f32 / max.max(1) as f32).min(1.0);
+        let mut compact = false;
+        let mut new_max = None;
+        ui.horizontal(|ui| {
+            let k = |n: u64| if n >= 1000 { format!("{:.1}k", n as f32 / 1000.0) } else { n.to_string() };
+            let bar = egui::ProgressBar::new(frac).desired_width(ui.available_width() - 60.0).desired_height(14.0).text(format!("Contexto {} / {}", k(used), k(max)));
+            let bar = if frac > 0.8 { bar.fill(ui.visuals().warn_fg_color) } else { bar };
+            ui.add(bar).on_hover_text("Tokens que ocupa la conversación frente a lo que admite el modelo");
+            ui.menu_button(ph::DOTS_THREE, |ui| {
+                ui.label("Tamaño de contexto de este modelo");
+                let mut m = max;
+                if ui.add(egui::DragValue::new(&mut m).range(1000..=10_000_000).speed(1000)).changed() {
+                    new_max = Some(m);
+                }
+                compact = ui.button(format!("{}  Resumir la conversación", ph::ARROWS_IN_SIMPLE)).on_hover_text("El modelo la resume y se sigue con el resumen: libera contexto").clicked();
+            });
+            if frac > 0.8 && parts::icon_button(ui, ph::ARROWS_IN_SIMPLE, "Casi lleno: resumir la conversación").clicked() {
+                compact = true;
+            }
+        });
+        if let (Some(m), Some((p, model))) = (new_max, &self.chat.model) {
+            self.settings.context.insert(format!("{p}/{model}"), m);
+            let _ = self.settings.save();
+        }
+        if compact && !self.chat.busy {
+            if let (Some(a), Some((_, model))) = (&self.chat.agent, &self.chat.model) {
+                a.compact(model);
+                self.chat.busy = true;
+            }
+        }
         let c = &mut self.chat;
         ui.checkbox(&mut c.with_file, "Incluir el archivo abierto");
-        let bottom = 110.0 + if c.ask.is_some() { 220.0 } else { 0.0 };
+        let bottom = 130.0 + if c.ask.is_some() { 300.0 } else { 0.0 } + if c.undo.is_empty() && !c.plan_ready { 0.0 } else { 30.0 };
         egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).max_height(ui.available_height() - bottom).show(ui, |ui| {
             for (who, text) in &c.msgs {
                 match who {
@@ -899,11 +1027,22 @@ impl App {
                 ui.spinner();
             }
         });
-        if let Some((what, _)) = &c.ask {
+        if let Some((what, diff, _)) = &c.ask {
             let mut answer = None;
             egui::Frame::group(ui.style()).show(ui, |ui| {
-                egui::ScrollArea::vertical().id_salt("permiso").max_height(160.0).show(ui, |ui| {
-                    ui.label(egui::RichText::new(what).monospace());
+                ui.label(egui::RichText::new(what).strong());
+                egui::ScrollArea::both().id_salt("permiso").max_height(240.0).show(ui, |ui| {
+                    let (add, del) = (egui::Color32::from_rgb(70, 150, 80), egui::Color32::from_rgb(200, 80, 70));
+                    for line in diff.as_deref().unwrap_or("").lines() {
+                        let t = egui::RichText::new(line).monospace();
+                        let t = match line.as_bytes().first() {
+                            Some(b'+') if !line.starts_with("+++") => t.color(add),
+                            Some(b'-') if !line.starts_with("---") => t.color(del),
+                            Some(b'@') => t.weak(),
+                            _ => t,
+                        };
+                        ui.add(egui::Label::new(t).wrap_mode(egui::TextWrapMode::Extend));
+                    }
                 });
                 ui.horizontal(|ui| {
                     if ui.button("Permitir").clicked() { answer = Some(true) }
@@ -911,10 +1050,20 @@ impl App {
                 });
             });
             if let Some(ok) = answer {
-                let (_, reply) = c.ask.take().unwrap();
+                let (_, _, reply) = c.ask.take().unwrap();
                 let _ = reply.send(ok);
             }
         }
+        let mut undo = false;
+        let mut approve = false;
+        ui.horizontal(|ui| {
+            if !c.busy && !c.undo.is_empty() {
+                undo = ui.button(format!("{}  Deshacer lo del agente ({} archivos)", ph::ARROW_COUNTER_CLOCKWISE, c.undo.len())).clicked();
+            }
+            if !c.busy && c.plan_ready {
+                approve = ui.button(format!("{}  Aprobar el plan y ejecutarlo", ph::CHECK)).on_hover_text("Pasa a «Aceptar ediciones» y le dice que lo ejecute").clicked();
+            }
+        });
         ui.weak(&c.usage);
         let input = egui::TextEdit::multiline(&mut c.input).desired_rows(3).desired_width(f32::INFINITY).hint_text("Pregunta al modelo (Ctrl+Intro envía)");
         let r = ui.add(input);
@@ -929,6 +1078,14 @@ impl App {
                 send = true;
             }
         });
+        if undo {
+            self.agent_undo();
+        }
+        if approve {
+            self.set_permission(forja_config::Permission::AcceptEdits);
+            self.chat.input = "Adelante: ejecuta el plan.".into();
+            send = true;
+        }
         if send {
             self.chat_send();
         }
@@ -1481,7 +1638,8 @@ impl App {
                     m.notes.insert(name.clone(), format!("{} modelos cargados", models.len()));
                     self.toasts.add(format!("{name}: {} modelos cargados", models.len()));
                     if let Some(p) = s.providers.iter_mut().find(|p| &p.name == name) {
-                        p.models = models;
+                        p.context = models.iter().filter_map(|(m, c)| Some((m.clone(), (*c)?))).collect();
+                        p.models = models.into_iter().map(|(m, _)| m).collect();
                         save = true;
                     }
                 }
@@ -1853,6 +2011,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_secs(2));
         }
         self.find_update();
+        self.agent_runs();
         self.chat_events();
         self.sync_lsp();
         self.handle_lsp();
