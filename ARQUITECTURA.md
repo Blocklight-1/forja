@@ -84,7 +84,8 @@ El servidor de un lenguaje solo se arranca al abrir un archivo de ese lenguaje. 
 | 6 ✅ | `agent`: chat en streaming (SDK oficial, TLS de Windows), API key en el Administrador de credenciales, Opus/Sonnet/Haiku, archivo abierto como contexto opcional, herramientas leer/listar/buscar (libres) y escribir/ejecutar (con permiso), caché de prompt | Sustituto del chat de VS Code |
 | 7 ✅ | Paleta de comandos (Ctrl+Mayús+P), ir a archivo (Ctrl+P), búsqueda y reemplazo en el proyecto con regex (Ctrl+Mayús+F), git (cambios, diferencias, commit, push, pull, ramas; Ctrl+Mayús+G), Ajustes › Apariencia con vista previa y diseños propios, chat con varios proveedores | Pulido |
 | 8 ✅ | Editor: buscar y reemplazar en el archivo (Ctrl+F, Ctrl+H, F3), ir a línea (Ctrl+G), cierre de paréntesis y comillas, sangría al pulsar Intro y Tab con la del archivo, recarga de archivos cambiados en disco (aviso si hay cambios sin guardar). Icono propio y Ajustes › Acerca de y licencias | Editor diario |
-| Después | Depurador (DAP), multicursor avanzado, marcas de git en el margen del editor, atajos configurables | — |
+| 9 ✅ | Editor: paréntesis pareja, mover y duplicar líneas (Alt+↑/↓, Mayús+Alt+↓), Ctrl+D, editor dividido (Ctrl+Mayús+D). Lenguajes: documentación al pasar el ratón, renombrar (F2), referencias (Mayús+F12). Agente: modos de permisos (preguntar, aceptar ediciones, automático, planificación), esfuerzo, barra de contexto con resumir, edición por trozos, permiso con diferencias, comandos en el terminal de Forja, deshacer, «Pensando…» | Trabajo con agentes |
+| Después | Editor propio sobre ropey (varios cursores, plegado, archivos enormes), depurador (DAP), marcas de git en el margen del editor, atajos configurables | — |
 
 Cada hito acaba con una medición de RAM (memoria privada, ventana maximizada con archivos abiertos):
 
@@ -95,6 +96,7 @@ Cada hito acaba con una medición de RAM (memoria privada, ventana maximizada co
 | 3 | 35 MB (+ lo que gaste cada servidor de lenguaje: `dart` ~120 MB) |
 | 6 | 36 MB |
 | 7 | 39 MB (con ajustes, chat y git abiertos; exe de 19,5 MB) |
+| 9 | 41 MB (editor dividido, chat con NVIDIA NIM y servidor de Dart abiertos; exe de 21 MB) |
 
 ## Notas
 

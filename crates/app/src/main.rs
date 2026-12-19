@@ -1164,7 +1164,8 @@ impl App {
         if pressed(K::new(M::COMMAND, Key::G)) { self.palette = Some(Palette::new(Mode::Line, String::new())) }
         if pressed(K::new(M::COMMAND, Key::F)) { self.exec(Cmd::Find(false)) }
         if pressed(K::new(M::COMMAND, Key::H)) { self.exec(Cmd::Find(true)) }
-        if pressed(K::new(M::COMMAND, Key::Backslash)) { self.exec(Cmd::Split) }
+        // Ctrl+\ como VS Code, y Ctrl+Mayús+D porque en el teclado español la \ va con AltGr.
+        if pressed(K::new(M::COMMAND, Key::Backslash)) || pressed(K::new(cs, Key::D)) { self.exec(Cmd::Split) }
         if pressed(K::new(M::SHIFT, Key::F12)) { self.exec(Cmd::References) }
         if pressed(K::new(M::NONE, Key::F2)) { self.start_rename() }
         if pressed(K::new(M::COMMAND, Key::P)) { self.exec(Cmd::GoToFile) }
@@ -1285,7 +1286,7 @@ impl App {
             (ph::MAGNIFYING_GLASS, "Buscar en el archivo", "Ctrl+F", Cmd::Find(false)),
             (ph::SWAP, "Reemplazar en el archivo", "Ctrl+H", Cmd::Find(true)),
             (ph::ARROW_RIGHT, "Ir a línea", "Ctrl+G", Cmd::Line(usize::MAX, 0)),
-            (ph::COLUMNS, "Dividir el editor", "Ctrl+\\", Cmd::Split),
+            (ph::COLUMNS, "Dividir el editor", "Ctrl+Mayús+D", Cmd::Split),
             (ph::CHAT_CIRCLE_DOTS, "Mostrar/ocultar chat", "Ctrl+L", Cmd::Chat),
             (ph::TERMINAL_WINDOW, "Mostrar/ocultar terminal", "Ctrl+J", Cmd::Terminal),
             (ph::PLUS, "Nueva terminal", "", Cmd::NewTerminal),
@@ -2055,7 +2056,7 @@ impl eframe::App for App {
                     ui.separator();
                     if ui.button(format!("{}  Buscar en el archivo  Ctrl+F", ph::MAGNIFYING_GLASS)).clicked() { self.exec(Cmd::Find(false)) }
                     if ui.button(format!("{}  Reemplazar en el archivo  Ctrl+H", ph::SWAP)).clicked() { self.exec(Cmd::Find(true)) }
-                    if ui.button(format!("{}  Dividir el editor  Ctrl+\\", ph::COLUMNS)).clicked() { self.exec(Cmd::Split) }
+                    if ui.button(format!("{}  Dividir el editor  Ctrl+Mayús+D", ph::COLUMNS)).clicked() { self.exec(Cmd::Split) }
                     if ui.button(format!("{}  Ir a línea…  Ctrl+G", ph::ARROW_RIGHT)).clicked() {
                         self.palette = Some(Palette::new(Mode::Line, String::new()));
                     }
