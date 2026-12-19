@@ -335,6 +335,8 @@ struct Chat {
     run_n: usize,
     /// La última respuesta fue un plan (modo planificación) y se puede aprobar.
     plan_ready: bool,
+    /// Caracteres que lleva razonando el modelo antes de escribir.
+    thinking: usize,
 }
 
 #[derive(Clone)]
@@ -813,7 +815,7 @@ impl App {
             prompt = format!("Archivo abierto: {}\n```\n{}\n```\n\n{text}", d.path.display(), d.text);
         }
         self.chat.msgs.push((Who::User, text));
-        (self.chat.busy, self.chat.plan_ready) = (true, false);
+        (self.chat.busy, self.chat.plan_ready, self.chat.thinking) = (true, false, 0);
         self.chat.undo.clear();
         self.chat.agent.as_ref().unwrap().send(prompt, &model, self.settings.effort);
     }
@@ -882,6 +884,7 @@ impl App {
                     self.chat.runs.push((title, reply));
                 }
                 forja_agent::Event::Context(n) => self.chat.context = n,
+                forja_agent::Event::Thinking(n) => self.chat.thinking = n,
                 forja_agent::Event::Wrote(path) => {
                     if let Some(d) = self.docs.iter_mut().find(|d| d.path == path) {
                         if d.dirty {
@@ -936,7 +939,7 @@ impl App {
                     if p.models.is_empty() {
                         ui.weak("  sin modelos: cárgalos en Ajustes");
                     }
-                    for m in &p.models {
+                    for m in p.models.iter().filter(|m| forja_agent::is_chat_model(m)) {
                         ui.selectable_value(&mut c.model, Some((p.name.clone(), m.clone())), format!("  {m}"));
                     }
                 }
@@ -1024,7 +1027,13 @@ impl App {
                 }
             }
             if c.busy {
-                ui.spinner();
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    // Mientras razona no hay texto: que se vea que está trabajando y cuánto.
+                    if c.thinking > 0 && !matches!(c.msgs.last(), Some((Who::Model, _))) {
+                        ui.weak(format!("Pensando… ({} caracteres de razonamiento)", c.thinking));
+                    }
+                });
             }
         });
         if let Some((what, diff, _)) = &c.ask {

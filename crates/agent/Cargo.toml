@@ -10,7 +10,7 @@ anthropic = { version = "0.3.0", default-features = false, features = ["native-t
 schemars = "1.2.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-tokio = { version = "1.54.2", features = ["rt"] }
+tokio = { version = "1.54.2", features = ["rt", "time"] }
 similar = "3.3.0"
 
 [target."cfg(windows)".dependencies]

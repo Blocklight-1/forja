@@ -38,6 +38,8 @@ pub enum Event {
     Run { command: String, reply: Sender<String> },
     /// Tokens que ocupa ya la conversación (lo último que se envió más la respuesta).
     Context(u64),
+    /// El modelo está razonando antes de responder (caracteres de razonamiento hasta ahora).
+    Thinking(usize),
     /// Turno terminado, con el gasto de tokens.
     Done(String),
     Error(String),
@@ -205,10 +207,10 @@ fn model_ids(v: &Value) -> Vec<(String, Option<u64>)> {
 
 /// Fuera los modelos que no sirven para chatear (embeddings, clasificadores, voz, imagen…).
 // shortcut: por el nombre, porque /models no dice para qué es cada uno; si se cuela uno raro, falla al usarlo.
-fn is_chat_model(id: &str) -> bool {
+pub fn is_chat_model(id: &str) -> bool {
     const NOT_CHAT: &[&str] = &[
         "embed", "rerank", "retriev", "clip", "detector", "guard", "safety", "gliner", "moderation", "whisper", "tts", "dall-e",
-        "image", "video", "calibration", "decider", "translate", "starcoder", "parse", "ocr",
+        "image", "video", "calibration", "decider", "decision", "translate", "starcoder", "parse", "ocr",
     ];
     let id = id.to_lowercase();
     !NOT_CHAT.iter().any(|w| id.contains(w))
@@ -248,6 +250,19 @@ fn summary_msg(s: &str) -> String {
     format!("Resumen de la conversación hasta ahora (el historial se ha recortado para liberar contexto):\n\n{s}")
 }
 
+/// Espera un futuro, pero devuelve `None` en cuanto se pulse «Parar» (se mira cada 200 ms).
+async fn stoppable<F: std::future::IntoFuture>(f: F, stop: &AtomicBool) -> Option<F::Output> {
+    let mut f = std::pin::pin!(f.into_future());
+    loop {
+        if let Ok(v) = tokio::time::timeout(std::time::Duration::from_millis(200), &mut f).await {
+            return Some(v);
+        }
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
+    }
+}
+
 fn read_only(mode: Permission) -> bool {
     mode == Permission::Plan
 }
@@ -283,11 +298,13 @@ async fn run_anthropic<E: Fn(Event)>(client: &Client, m: &Msg, history: &mut Vec
         if !m.model.contains("haiku") {
             params = params.add_beta("server-side-fallback-2026-07-01").fallbacks(BetaFallbacksParam::Default);
         }
-        let mut stream = client.beta().messages().create_stream(&params).accumulate().await.map_err(|e| e.to_string())?;
-        while let Some(ev) = stream.try_next().await.map_err(|e| e.to_string())? {
-            if ctx.stop.load(Ordering::Relaxed) {
-                return Ok("parado".into());
-            }
+        let Some(stream) = stoppable(client.beta().messages().create_stream(&params).accumulate(), ctx.stop).await else {
+            return Ok("parado".into());
+        };
+        let mut stream = stream.map_err(|e| e.to_string())?;
+        loop {
+            let Some(ev) = stoppable(stream.try_next(), ctx.stop).await else { return Ok("parado".into()) };
+            let Some(ev) = ev.map_err(|e| e.to_string())? else { break };
             if let Some(t) = ev.text_delta().filter(|_| !m.compact) {
                 (ctx.emit)(Event::Text(t.to_owned()));
             }
@@ -379,6 +396,8 @@ struct Turn {
     /// (id, nombre, argumentos en JSON)
     calls: Vec<(String, String, String)>,
     usage: Option<(u64, u64)>,
+    /// Caracteres de razonamiento recibidos (no se guardan, solo para enseñar que piensa).
+    thinking: usize,
 }
 
 impl Turn {
@@ -404,6 +423,9 @@ impl Turn {
                 call.2.push_str(a);
             }
         }
+        // Los modelos que razonan mandan antes `reasoning_content` (o `reasoning`).
+        let r = delta["reasoning_content"].as_str().or(delta["reasoning"].as_str()).unwrap_or("");
+        self.thinking += r.chars().count();
         let t = delta["content"].as_str().filter(|t| !t.is_empty())?;
         self.text.push_str(t);
         Some(t.to_owned())
@@ -417,16 +439,18 @@ async fn call<E: Fn(Event)>(api: &OpenAi<'_>, body: &Value, show: bool, ctx: &Ct
     if let Some(k) = api.key {
         req = req.bearer_auth(k);
     }
-    let mut resp = req.send().await.map_err(|e| format!("sin conexión: {e}"))?;
+    let Some(resp) = stoppable(req.send(), ctx.stop).await else { return Ok(None) };
+    let mut resp = resp.map_err(|e| format!("sin conexión: {e}"))?;
     if !resp.status().is_success() {
         return Err(checked(Ok(resp)).await.unwrap_err());
     }
     let mut turn = Turn::default();
     let mut buf = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
-        if ctx.stop.load(Ordering::Relaxed) {
-            return Ok(None);
-        }
+    let mut thought = 0;
+    loop {
+        // «Parar» corta enseguida aunque el modelo tarde en mandar algo.
+        let Some(chunk) = stoppable(resp.chunk(), ctx.stop).await else { return Ok(None) };
+        let Some(chunk) = chunk.map_err(|e| e.to_string())? else { break };
         buf.extend_from_slice(&chunk);
         // Solo líneas completas: un carácter UTF-8 puede llegar partido entre dos trozos.
         while let Some(i) = buf.iter().position(|&b| b == b'\n') {
@@ -436,6 +460,10 @@ async fn call<E: Fn(Event)>(api: &OpenAi<'_>, body: &Value, show: bool, ctx: &Ct
             if let Ok(v) = serde_json::from_str::<Value>(data.trim()) {
                 if let Some(t) = turn.merge(&v).filter(|_| show) {
                     (ctx.emit)(Event::Text(t));
+                }
+                if turn.thinking > thought + 200 && turn.text.is_empty() {
+                    thought = turn.thinking;
+                    (ctx.emit)(Event::Thinking(thought));
                 }
             }
         }
@@ -776,6 +804,19 @@ mod tests {
         assert_eq!(t.text, "Hola");
         assert_eq!(t.calls, [("c1".into(), "read_file".into(), r#"{"path":"a.rs"}"#.into())]);
         assert_eq!(t.usage, Some((10, 3)));
+        t.merge(&ev(r#"{"choices":[{"delta":{"reasoning_content":"pienso"}}]}"#));
+        assert_eq!(t.thinking, 6);
+    }
+
+    #[test]
+    fn stop_cuts_a_long_wait() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let stop = AtomicBool::new(true);
+        let t = std::time::Instant::now();
+        let r = rt.block_on(stoppable(async { tokio::time::sleep(std::time::Duration::from_secs(30)).await }, &stop));
+        assert!(r.is_none() && t.elapsed() < std::time::Duration::from_millis(500));
+        let go = AtomicBool::new(false);
+        assert_eq!(rt.block_on(stoppable(async { 7 }, &go)), Some(7));
     }
 
     #[test]
@@ -830,7 +871,7 @@ mod tests {
                 Event::Error(e) => panic!("error: {e}"),
                 Event::Ask { reply, .. } => _ = reply.send(false),
                 Event::Run { reply, .. } => _ = reply.send(String::new()),
-                Event::Wrote(_) | Event::Before(..) | Event::Context(_) => {}
+                Event::Wrote(_) | Event::Before(..) | Event::Context(_) | Event::Thinking(_) => {}
             }
         }
         assert!(used_tool, "no usó la herramienta");
@@ -868,7 +909,7 @@ mod tests {
                 }
                 Event::Error(e) => panic!("error: {e}"),
                 Event::Ask { .. } => panic!("en modo automático no debe preguntar"),
-                Event::Text(_) | Event::Wrote(_) => {}
+                Event::Text(_) | Event::Wrote(_) | Event::Thinking(_) => {}
             }
         }
         assert!(before && ran, "editó: {before}, ejecutó: {ran}");
