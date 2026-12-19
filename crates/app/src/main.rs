@@ -55,6 +55,14 @@ mod placement {
         UI::WindowsAndMessaging::*,
     };
 
+    pub fn visible(hwnd: HWND) -> bool {
+        unsafe { IsWindowVisible(hwnd) != 0 }
+    }
+
+    pub fn maximize(hwnd: HWND) {
+        unsafe { ShowWindow(hwnd, SW_MAXIMIZE) };
+    }
+
     pub fn hwnd(frame: &eframe::Frame) -> Option<HWND> {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         match frame.window_handle().ok()?.as_raw() {
@@ -76,11 +84,28 @@ mod placement {
         Some([max as i32, r.left, r.top, r.right, r.bottom])
     }
 
-    pub fn set(hwnd: HWND, [max, left, top, right, bottom]: [i32; 5]) {
+    /// Soltar Alt sola no mete la ventana en el modo menú del sistema (Windows se quedaba la tecla siguiente);
+    /// Forja usa ese Alt para su propia barra de menús. Alt+Espacio sigue abriendo el menú de la ventana.
+    pub fn no_alt_menu(hwnd: HWND) {
+        use windows_sys::Win32::{
+            Foundation::{LPARAM, LRESULT, WPARAM},
+            UI::Shell::{DefSubclassProc, SetWindowSubclass},
+        };
+        unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+            if msg == WM_SYSCOMMAND && (w & 0xFFF0) == SC_KEYMENU as usize && l == 0 {
+                return 0;
+            }
+            unsafe { DefSubclassProc(h, msg, w, l) }
+        }
+        unsafe { SetWindowSubclass(hwnd, Some(proc), 1, 0) };
+    }
+
+    /// Pone la posición y el tamaño sin mostrar la ventana (eframe la muestra tras el primer frame).
+    pub fn set(hwnd: HWND, [_, left, top, right, bottom]: [i32; 5]) {
         let wp = WINDOWPLACEMENT {
             length: size_of::<WINDOWPLACEMENT>() as u32,
             flags: 0,
-            showCmd: (if max != 0 { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL }) as u32,
+            showCmd: SW_HIDE as u32,
             ptMinPosition: POINT { x: -1, y: -1 },
             ptMaxPosition: POINT { x: -1, y: -1 },
             rcNormalPosition: RECT { left, top, right, bottom },
@@ -231,6 +256,8 @@ struct App {
     /// Ventana de Windows, para guardar y restaurar su posición.
     #[cfg(windows)]
     hwnd: Option<windows_sys::Win32::Foundation::HWND>,
+    /// Maximizar en cuanto la ventana sea visible (estaba maximizada al cerrar).
+    pending_max: bool,
     root: Option<PathBuf>,
     /// Contenido de cada carpeta desplegada, para no leer el disco en cada frame.
     dirs: HashMap<PathBuf, Vec<(PathBuf, bool)>>,
@@ -1267,6 +1294,8 @@ impl App {
         use egui::{Key, KeyboardShortcut as K, Modifiers as M};
         // Al consumir un atajo se quita también su letra como texto: con Alt, Windows la manda igualmente y el
         // editor la escribiría (Mayús+Alt+F dejaba una «F»).
+        // Antes de que los atajos se coman sus teclas: Mayús+Alt+F no es «Alt sola».
+        self.alt_tap(ctx);
         let pressed = |k: K| {
             ctx.input_mut(|i| {
                 let hit = i.consume_shortcut(&k);
@@ -1291,7 +1320,7 @@ impl App {
         if pressed(K::new(M::NONE, Key::F6)) { self.cycle_zone(true) }
         if pressed(K::new(M::COMMAND, Key::Num1)) { self.zone_req = Some(Zone::Editor) }
         if pressed(K::new(M::COMMAND, Key::Num0)) { (self.side_open, self.zone_req) = (true, Some(Zone::Side)) }
-        self.alt_tap(ctx);
+
         if pressed(K::new(M::COMMAND, Key::G)) { self.palette = Some(Palette::new(Mode::Line, String::new())) }
         if pressed(K::new(M::COMMAND, Key::F)) { self.exec(Cmd::Find(false)) }
         if pressed(K::new(M::COMMAND, Key::H)) { self.exec(Cmd::Find(true)) }
@@ -1334,21 +1363,31 @@ impl App {
     }
 
     /// Alt pulsada y soltada sola lleva el foco a la barra de menús, como en cualquier programa de Windows.
-    /// No cuenta si se combinó con otra tecla, con el ratón, con Ctrl (AltGr) o si la ventana perdió el foco (Alt+Tab).
+    /// Se mira la secuencia de eventos (una pulsación rápida cabe en un solo frame) y no cuenta si se combinó con
+    /// otra tecla, con el ratón, con Ctrl (AltGr) o Mayús, o si la ventana perdió el foco (Alt+Tab).
     fn alt_tap(&mut self, ctx: &egui::Context) {
-        let (alt, other, focused) = ctx.input(|i| {
-            let other = i.events.iter().any(|e| matches!(e, egui::Event::Key { .. } | egui::Event::Text(_))) || i.pointer.any_down();
-            (i.modifiers.alt && !i.modifiers.ctrl, other || i.modifiers.ctrl, i.focused)
-        });
-        self.alt_tap = match (alt && focused, self.alt_tap) {
-            (true, None) => Some(!other),
-            (true, Some(alone)) => Some(alone && !other),
-            (false, Some(true)) if focused => {
-                self.zone_req = Some(Zone::Menu);
-                None
+        let (focused, events) = ctx.input(|i| (i.focused, i.events.clone()));
+        if !focused {
+            self.alt_tap = None;
+            return;
+        }
+        for e in &events {
+            match e {
+                // egui también manda la propia Alt como tecla: esa no cuenta como «otra tecla».
+                egui::Event::Key { key: egui::Key::AltLeft | egui::Key::AltRight, .. } => {}
+                egui::Event::ModifiersChanged(m) if m.alt && !m.ctrl && !m.shift => self.alt_tap = self.alt_tap.or(Some(true)),
+                egui::Event::ModifiersChanged(m) if !m.alt && !m.ctrl && !m.shift => {
+                    if self.alt_tap == Some(true) {
+                        self.zone_req = Some(Zone::Menu);
+                    }
+                    self.alt_tap = None;
+                }
+                egui::Event::ModifiersChanged(_) | egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::PointerButton { .. } => {
+                    self.alt_tap = self.alt_tap.map(|_| false)
+                }
+                _ => {}
             }
-            (false, _) => None,
-        };
+        }
     }
 
     fn take_focus(&mut self, zone: Zone, r: &egui::Response) {
@@ -2183,11 +2222,24 @@ impl eframe::App for App {
         #[cfg(windows)]
         if self.hwnd.is_none() {
             self.hwnd = placement::hwnd(frame);
+            if let Some(h) = self.hwnd {
+                placement::no_alt_menu(h);
+            }
             if let (Some(h), Some(p)) = (self.hwnd, self.settings.window) {
                 // Dos veces: si el monitor tiene otra escala, al llegar Windows reescala la ventana; la segunda
                 // vez ya está en él y el tamaño queda exacto.
                 placement::set(h, p);
                 placement::set(h, p);
+                self.pending_max = p[0] != 0;
+                ui.ctx().request_repaint();
+            }
+        }
+        // Se maximiza cuando eframe ya la ha mostrado: mostrarla nosotros antes la dejaba a veces minimizada.
+        #[cfg(windows)]
+        if self.pending_max {
+            match self.hwnd.filter(|&h| placement::visible(h)) {
+                Some(h) => (self.pending_max, _) = (false, placement::maximize(h)),
+                None => ui.ctx().request_repaint(),
             }
         }
         #[cfg(not(windows))]
