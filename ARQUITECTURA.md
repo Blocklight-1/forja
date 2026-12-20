@@ -164,7 +164,7 @@ Cada hito acaba con una medición de RAM (memoria privada, ventana maximizada co
 | 6 | 36 MB |
 | 7 | 39 MB (con ajustes, chat y git abiertos; exe de 19,5 MB) |
 | 9 | 41 MB (editor dividido, chat con NVIDIA NIM y servidor de Dart abiertos; exe de 21 MB) |
-| 12 | 34,6–35,1 MB con un archivo pequeño (txt, dart o shader), ventana maximizada en cualquiera de los dos monitores, con o sin extensiones instaladas (lo mismo que justo antes del hito: 34,7). Con el diseño 1 (fuentes de Windows) unos 41 MB. Exe de 25 MB (23 antes de las extensiones con código). En reposo, CPU a cero |
+| 12 | Sin extensiones, lo mismo que justo antes del hito, medidos uno junto al otro: ventana pequeña 34,7 (antes 34,7); maximizada en el monitor del portátil (1920×1080 al 125 %) 44,4 (antes 44,0). Con extensiones de VS Code instaladas sube lo que pesan sus datos: +3–4 MB con la de JavaScript (gramática grande y snippets), +0,2 MB con una gramática pequeña. Con el diseño 1 (fuentes de Windows) unos 41 MB en ventana pequeña. Exe de 25 MB (23 antes de las extensiones con código). En reposo, CPU a cero |
 | 10 | 37,5 MB con un archivo pequeño (el editor anterior, 37,7). Con uno de 100 000 líneas: 39–41 MB, se abre en menos de 1,5 s y en reposo gasta un tic de CPU cada 10 s; el anterior tardaba más de 4 s en abrirlo, gastaba 640 MB, 1,5 s de CPU cada 10 s en reposo y ~130 ms por AvPág (ahora ~35 ms, lo mismo que un frame vacío de egui en este equipo) |
 
 ## Notas
