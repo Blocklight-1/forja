@@ -127,7 +127,11 @@ Orden de trabajo, por uso diario:
    - Al abrir una carpeta en la que aún no confías, se bloquean los **comandos y escrituras del agente** y las **tareas del proyecto** (npm, gradlew, cargo…) hasta que digas que confías.
    - Los servidores de lenguaje y la terminal no se bloquean.
 
-6. **Extensiones**: sí se quieren. Antes de diseñarlas, entrevista: compatibles con las de VS Code o un sistema propio, en qué lenguaje se escriben, qué pueden tocar y cómo se instalan.
+6. **Extensiones** (decidido en entrevista el 21-12-2026, sin empezar):
+   - **Sistema propio** para las que llevan código, y además se aceptan de las de VS Code solo los **datos**: temas de color, gramáticas y snippets (nada que se ejecute). No se ejecutan extensiones de VS Code (harían falta Node.js y su API: +150–300 MB).
+   - Las de código se escriben en cualquier lenguaje que compile a **WebAssembly** y corren aisladas con `wasmi` (exe +1–2 MB; 1–5 MB de RAM por extensión cargada; sin extensiones, 0).
+   - **Qué pueden tocar**: añadir órdenes a la paleta y a los menús, leer y cambiar el texto abierto y mostrar avisos. Disco, red o procesos solo si la extensión lo declara y el usuario lo aprueba al instalarla.
+   - **Instalar**: botón en Ajustes › Extensiones que abre el selector de archivos para elegir la extensión (.zip, .wasm, .vsix o carpeta). Dónde se descarga es cosa del usuario. Forja la copia a `%APPDATA%\forja\extensiones` (así sigue funcionando aunque se borre o mueva el original) y desde ahí se activa o se quita.
 
 Descartado: menús dentro de la barra de título (ventana sin marco); desarrollo remoto.
 
