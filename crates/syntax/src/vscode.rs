@@ -210,6 +210,151 @@ pub fn snippets(dir: &Path) -> Vec<Result<Snippet, String>> {
     out
 }
 
+/// ¿Compila esta expresión? Las de cierre pueden citar grupos de la de apertura (`\1`): para probarlas se cambian
+/// por una letra.
+fn compiles(re: &str) -> bool {
+    let mut probe = String::with_capacity(re.len());
+    let mut cs = re.chars().peekable();
+    while let Some(c) = cs.next() {
+        if c == '\\' && cs.peek().is_some_and(char::is_ascii_digit) {
+            while cs.peek().is_some_and(char::is_ascii_digit) {
+                cs.next();
+            }
+            probe.push('x');
+        } else {
+            probe.push(c);
+            if c == '\\' {
+                probe.extend(cs.next());
+            }
+        }
+    }
+    syntect::parsing::Regex::try_compile(&probe).is_none()
+}
+
+/// syntect admite como mucho 8 partes por ámbito («a.b.c…»); las gramáticas de C/C++ pasan de ahí. Se recortan:
+/// los temas casi nunca miran más allá de las primeras.
+fn fit(scopes: &str) -> String {
+    scopes.split_whitespace().map(|s| s.split('.').take(8).collect::<Vec<_>>().join(".")).collect::<Vec<_>>().join(" ")
+}
+
+/// Capturas de TextMate (`{"1": {"name": "x"}}`) a las de sublime-syntax (`{1: "x"}`, con números: ver `to_yaml`).
+fn captures(v: &Value) -> Option<Value> {
+    let m: serde_json::Map<String, Value> = v.as_object()?.iter().filter_map(|(k, c)| Some((k.clone(), fit(c["name"].as_str()?).into()))).collect();
+    (!m.is_empty()).then_some(Value::Object(m))
+}
+
+/// Una regla de TextMate como reglas de sublime-syntax; las que no compilan se saltan (no rompen la gramática).
+fn rule(p: &Value) -> Vec<Value> {
+    use serde_json::json;
+    if let Some(inc) = p["include"].as_str() {
+        let to = match inc {
+            "$self" | "$base" => "main".to_owned(),
+            i if i.starts_with('#') => i[1..].to_owned(),
+            i => format!("scope:{i}"),
+        };
+        return vec![json!({"include": to})];
+    }
+    let name = p["name"].as_str().map(fit);
+    let name = name.as_deref();
+    if let Some(m) = p["match"].as_str() {
+        if !compiles(m) {
+            return Vec::new();
+        }
+        let mut r = json!({"match": m});
+        if let Some(n) = name { r["scope"] = n.into() }
+        if let Some(c) = captures(&p["captures"]) { r["captures"] = c }
+        return vec![r];
+    }
+    if let Some(begin) = p["begin"].as_str() {
+        // `while` (sigue mientras cada línea empiece así) se acerca con un cierre en la primera línea que no lo haga.
+        // shortcut: aproximación de begin/while; las listas y citas de Markdown pueden colorearse algo distinto.
+        let end = p["end"].as_str().map(str::to_owned).or_else(|| p["while"].as_str().map(|w| format!("^(?!{w})")));
+        let Some(end) = end.filter(|e| compiles(begin) && compiles(e)) else { return Vec::new() };
+        let mut close = json!({"match": end, "pop": true});
+        if let Some(c) = captures(&p["endCaptures"]).or_else(|| captures(&p["captures"])) { close["captures"] = c }
+        let mut ctx = Vec::new();
+        if let Some(n) = name { ctx.push(json!({"meta_scope": n})) }
+        if let Some(n) = p["contentName"].as_str() { ctx.push(json!({"meta_content_scope": fit(n)})) }
+        let inner = rules(&p["patterns"]);
+        if p["applyEndPatternLast"].as_i64() == Some(1) || p["applyEndPatternLast"] == true {
+            ctx.extend(inner);
+            ctx.push(close);
+        } else {
+            ctx.push(close);
+            ctx.extend(inner);
+        }
+        let mut r = json!({"match": begin, "push": ctx});
+        if let Some(n) = name { r["scope"] = n.into() }
+        if let Some(c) = captures(&p["beginCaptures"]).or_else(|| captures(&p["captures"])) { r["captures"] = c }
+        return vec![r];
+    }
+    // Solo `patterns`: un grupo; sus reglas van seguidas.
+    rules(&p["patterns"])
+}
+
+fn rules(list: &Value) -> Vec<Value> {
+    list.as_array().into_iter().flatten().flat_map(rule).collect()
+}
+
+/// JSON es YAML, pero syntect quiere los números de las capturas como números: `"1":` pasa a `1:`. Dentro de un
+/// texto JSON las comillas van escapadas, así que `"<cifras>":` solo puede ser una clave.
+fn to_yaml(v: &Value) -> String {
+    let s = v.to_string();
+    let (b, mut out, mut i) = (s.as_bytes(), String::with_capacity(s.len()), 0);
+    while i < b.len() {
+        if b[i] == b'"' && (i == 0 || b[i - 1] != b'\\') {
+            let digits = b[i + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
+            if digits > 0 && b.get(i + 1 + digits) == Some(&b'"') && b.get(i + 2 + digits) == Some(&b':') {
+                out.push_str(&s[i + 1..i + 1 + digits]);
+                out.push_str(": "); // sin espacio, en YAML «1:"a"» sería un texto y no una clave
+                i += 3 + digits;
+                continue;
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Una gramática TextMate (.tmLanguage.json) convertida para syntect, con estas extensiones de archivo.
+pub fn grammar(json: &str, exts: Vec<String>) -> Result<syntect::parsing::SyntaxDefinition, String> {
+    let g: Value = serde_json::from_str(&strip_jsonc(json)).map_err(|e| e.to_string())?;
+    let scope = g["scopeName"].as_str().ok_or("falta scopeName")?;
+    let mut contexts = serde_json::Map::new();
+    contexts.insert("main".into(), rules(&g["patterns"]).into());
+    for (k, v) in g["repository"].as_object().into_iter().flatten() {
+        // Una entrada del repositorio es una regla o un grupo de reglas.
+        contexts.entry(k.clone()).or_insert_with(|| rule(v).into());
+    }
+    let mut file_extensions: Vec<String> = g["fileTypes"].as_array().into_iter().flatten().filter_map(|e| e.as_str().map(|e| e.trim_start_matches('.').to_owned())).collect();
+    file_extensions.extend(exts);
+    let name = g["name"].as_str().unwrap_or(scope);
+    let yaml = to_yaml(&serde_json::json!({"name": name, "scope": scope, "file_extensions": file_extensions, "contexts": contexts}));
+    syntect::parsing::SyntaxDefinition::load_from_str(&yaml, true, None).map_err(|e| e.to_string())
+}
+
+/// Gramáticas de la extensión (`contributes.grammars` con lenguaje), con las extensiones de archivo que declara
+/// su lenguaje; `exts_of` da las de los lenguajes de VS Code que la extensión no declara.
+pub fn grammars(dir: &Path, exts_of: impl Fn(&str) -> Vec<String>) -> Vec<Result<syntect::parsing::SyntaxDefinition, String>> {
+    let Some((root, pkg)) = package(dir) else { return Vec::new() };
+    let langs = languages(dir);
+    pkg["contributes"]["grammars"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|g| {
+            // Sin `language` es una gramática para incrustar en otras (p. ej. bloques de código en Markdown).
+            let (lang, path) = (g["language"].as_str()?, g["path"].as_str()?);
+            let mut exts: Vec<String> = langs.iter().filter(|l| l.0 == lang).flat_map(|l| l.1.clone()).collect();
+            exts.extend(exts_of(lang));
+            let file = root.join(path);
+            Some(fs::read_to_string(&file).map_err(|e| e.to_string()).and_then(|t| grammar(&t, exts)).map_err(|e| format!("{}: {e}", file.display())))
+        })
+        .collect()
+}
+
 /// Temas de una extensión instalada en `dir` (el `package.json` en ella o en `extension/`, como en un .vsix):
 /// (nombre, tema) o el error de cada uno. Sin `package.json` o sin temas, nada.
 pub fn themes(dir: &Path) -> Vec<Result<(String, Theme), String>> {
@@ -239,6 +384,69 @@ mod tests {
         assert_eq!(color("#fa0"), Some(Color { r: 0xff, g: 0xaa, b: 0, a: 255 }));
         assert_eq!(color("#11223380"), Some(Color { r: 0x11, g: 0x22, b: 0x33, a: 0x80 }));
         assert_eq!(color("rojo"), None);
+    }
+
+    #[test]
+    fn converts_a_textmate_grammar() {
+        let g = r##"{
+          "name": "Forjalang", "scopeName": "source.forja", "fileTypes": ["fj"],
+          "patterns": [{"include": "#comentario"}, {"include": "#texto"}, {"include": "source.otra"},
+                       {"match": "\\b(si|no)\\b", "name": "keyword.control.forja"},
+                       {"match": "(?<=rota", "name": "invalid.no.compila"}],
+          "repository": {
+            "comentario": {"match": "//.*$", "name": "comment.line.forja"},
+            "texto": {"begin": "(\")", "end": "\\1", "name": "string.quoted.forja",
+                      "beginCaptures": {"1": {"name": "punctuation.definition.string.begin"}},
+                      "patterns": [{"match": "\\\\.", "name": "constant.character.escape"}]}
+          }
+        }"##;
+        let def = grammar(g, vec!["forja".into()]).unwrap();
+        assert_eq!(def.file_extensions, ["fj", "forja"]);
+        let mut b = syntect::parsing::SyntaxSetBuilder::new();
+        b.add(def);
+        let set = b.build(); // `source.otra` no está: no debe romper
+        let syntax = set.find_syntax_by_extension("fj").unwrap();
+        let mut ps = syntect::parsing::ParseState::new(syntax);
+        let ops = ps.parse_line("si \"a\\\"b\" // fin\n", &set).unwrap();
+        let scopes: Vec<String> = ops.iter().filter_map(|(_, op)| match op {
+            syntect::parsing::ScopeStackOp::Push(s) => Some(s.build_string()),
+            _ => None,
+        }).collect();
+        for want in ["keyword.control.forja", "string.quoted.forja", "punctuation.definition.string.begin", "constant.character.escape", "comment.line.forja"] {
+            assert!(scopes.iter().any(|s| s == want), "falta {want} en {scopes:?}");
+        }
+        assert_eq!(to_yaml(&serde_json::json!({"1": "a", "x": "\"2\":"})), r#"{1: "a","x":"\"2\":"}"#);
+    }
+
+    /// Todas las gramáticas de una carpeta de extensiones de VS Code, analizando su propio archivo de ejemplo si
+    /// no hay otro: `FORJA_VSCODE_EXT=<...\resources\app\extensions> cargo test -p forja-syntax -- --ignored`.
+    #[test]
+    #[ignore]
+    fn real_vscode_grammars() {
+        let base = std::path::PathBuf::from(std::env::var("FORJA_VSCODE_EXT").expect("falta FORJA_VSCODE_EXT"));
+        let (mut ok, mut bad) = (Vec::new(), Vec::new());
+        for e in fs::read_dir(&base).unwrap().flatten() {
+            for g in grammars(&e.path(), |_| Vec::new()) {
+                match g {
+                    Ok(d) => ok.push(d),
+                    Err(err) => bad.push(err),
+                }
+            }
+        }
+        let n = ok.len();
+        let mut b = syntect::parsing::SyntaxSetBuilder::new();
+        ok.into_iter().for_each(|d| b.add(d));
+        let set = b.build();
+        // Cada gramática analiza un texto con un poco de todo sin fallar.
+        let sample = "// c\n/* c */ # c\nlet x = \"a\\\"b\" + 'c' + 42; if (x) { return f(x); }\n<a href=\"x\">t</a>\n";
+        for syn in set.syntaxes() {
+            let mut ps = syntect::parsing::ParseState::new(syn);
+            for line in sample.split_inclusive('\n') {
+                ps.parse_line(line, &set).unwrap_or_else(|e| panic!("{}: {e}", syn.name));
+            }
+        }
+        eprintln!("{n} gramáticas convertidas, {} fallan:\n{}", bad.len(), bad.join("\n"));
+        assert!(n > 40);
     }
 
     #[test]

@@ -206,6 +206,7 @@ Ajustes › Apariencia (`Ctrl+,`):
 - La casilla de cada una la activa o desactiva; la papelera la quita (solo borra la copia de Forja).
 - **Temas de color de VS Code**: si la extensión trae temas (un .vsix de un tema, o su carpeta), aparecen en Ajustes › Apariencia › Colores del código junto a los de Forja. Se usan los colores del código; el fondo y los paneles siguen siendo los del diseño de Forja. De las extensiones de VS Code solo se leen datos: nunca se ejecuta su código.
 - **Snippets de VS Code**: los de las extensiones instaladas salen en la lista de autocompletado del lenguaje del archivo (con el icono de la pieza de puzle), también sin servidor de lenguaje. Al aceptar uno se inserta con la sangría de la línea; el cursor queda al final (los huecos para rellenar con Tab aún no están).
+- **Gramáticas de VS Code**: los lenguajes que trae una extensión (sus archivos .tmLanguage.json) colorean sus archivos; si Forja ya tenía ese lenguaje, manda el de la extensión. Si una gramática no se puede leer, sale un aviso y el archivo se colorea como antes.
 - Lo demás que pueden hacer las extensiones llega en las próximas versiones.
 
 ## Teclado y accesibilidad

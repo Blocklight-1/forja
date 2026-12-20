@@ -26,11 +26,13 @@ pub struct Highlighter {
     themes: EmbeddedLazyThemeSet,
     /// Temas sacados de extensiones de VS Code instaladas, por nombre.
     extra: Vec<(String, Theme)>,
+    /// Gramáticas de las extensiones, aparte: unirlas a las de serie obligaría a cargarlas todas en memoria.
+    ext_syntaxes: SyntaxSet,
 }
 
 impl Default for Highlighter {
     fn default() -> Self {
-        Self { syntaxes: two_face::syntax::extra_newlines(), themes: two_face::theme::extra(), extra: Vec::new() }
+        Self { syntaxes: two_face::syntax::extra_newlines(), themes: two_face::theme::extra(), extra: Vec::new(), ext_syntaxes: SyntaxSet::new() }
     }
 }
 
@@ -68,11 +70,30 @@ impl Colors {
 impl Highlighter {
     /// Gramática por extensión o nombre de archivo (Dockerfile, Makefile…), y si no, por la primera línea (#!).
     pub fn syntax_for(&self, path: &Path, text: &str) -> &SyntaxReference {
+        self.syntax_and_set(path, text).0
+    }
+
+    /// Las de las extensiones antes que las de serie, y el conjunto en que está cada una (para analizar con él).
+    fn syntax_and_set(&self, path: &Path, text: &str) -> (&SyntaxReference, &SyntaxSet) {
+        let ext = path.extension().map(|e| e.to_string_lossy());
+        if let Some(s) = ext.and_then(|e| self.ext_syntaxes.find_syntax_by_extension(&e)) {
+            return (s, &self.ext_syntaxes);
+        }
         let by = |s: Option<&std::ffi::OsStr>| s.and_then(|s| self.syntaxes.find_syntax_by_extension(&s.to_string_lossy()));
-        by(path.extension())
+        let by_name = by(path.extension())
             .or_else(|| by(path.file_name()))
             .or_else(|| self.syntaxes.find_syntax_by_first_line(text))
-            .unwrap_or_else(|| self.syntaxes.find_syntax_plain_text())
+            .unwrap_or_else(|| self.syntaxes.find_syntax_plain_text());
+        (by_name, &self.syntaxes)
+    }
+
+    /// Gramáticas de las extensiones (sustituye las que hubiera). Las que incluyen otra que no está la ven vacía.
+    pub fn set_grammars(&mut self, defs: Vec<syntect::parsing::SyntaxDefinition>) {
+        let mut b = syntect::parsing::SyntaxSetBuilder::new();
+        for d in defs {
+            b.add(d);
+        }
+        self.ext_syntaxes = b.build();
     }
 
     /// Temas de colores disponibles para el código, por nombre.
@@ -108,8 +129,8 @@ impl Highlighter {
         let last = last.min(rope.len_lines().saturating_sub(1));
         // Para reconocer `#!/bin/bash` y similares basta el principio de la primera línea.
         let head: String = rope.line(0).chars().take(512).collect();
-        let syntax = self.syntax_for(path, &head);
-        let key = (syntax.name.clone(), theme.to_owned());
+        let (syntax, set) = self.syntax_and_set(path, &head);
+        let key = (format!("{}{}", if std::ptr::eq(set, &self.ext_syntaxes) { "ext:" } else { "" }, syntax.name), theme.to_owned());
         if c.key != key {
             *c = Colors { key, ..Colors::default() };
         }
@@ -148,7 +169,7 @@ impl Highlighter {
             let len = rope.line(l).len_bytes();
             let text = if len > MAX_LINE { String::new() } else { rope.line(l).to_string() };
             let mut spans = Vec::new();
-            let ops = if len > MAX_LINE { None } else { ps.parse_line(&text, &self.syntaxes).ok() };
+            let ops = if len > MAX_LINE { None } else { ps.parse_line(&text, set).ok() };
             match ops {
                 Some(ops) => {
                     for (style, s) in HighlightIterator::new(&mut hs, &ops, &text, &painter) {

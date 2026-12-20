@@ -2628,12 +2628,20 @@ impl App {
         }
     }
 
-    /// Lo que se lee de las extensiones activas (de VS Code: solo datos): temas de color y snippets.
+    /// Lo que se lee de las extensiones activas (de VS Code: solo datos): temas de color, snippets y gramáticas.
     fn load_extensions(&mut self) {
         let base = forja_config::ext::dir();
-        let (mut themes, mut snips, mut langs) = (Vec::new(), Vec::new(), Vec::new());
-        for name in forja_config::ext::list(&base).into_iter().filter(|n| !self.settings.ext_off.contains(n)) {
-            let dir = base.join(&name);
+        let names: Vec<String> = forja_config::ext::list(&base).into_iter().filter(|n| !self.settings.ext_off.contains(n)).collect();
+        // Primero los lenguajes de todas: una extensión puede traer la gramática y otra declarar el lenguaje.
+        let langs: Vec<(String, Vec<String>)> = names.iter().flat_map(|n| forja_syntax::vscode::languages(&base.join(n))).collect();
+        let exts_of = |lang: &str| -> Vec<String> {
+            let mut v: Vec<String> = langs.iter().filter(|l| l.0 == lang).flat_map(|l| l.1.clone()).collect();
+            v.extend(LANG_EXTS.iter().filter(|l| l.0 == lang).flat_map(|l| l.1.split(' ')).map(String::from));
+            v
+        };
+        let (mut themes, mut snips, mut grammars) = (Vec::new(), Vec::new(), Vec::new());
+        for name in &names {
+            let dir = base.join(name);
             for t in forja_syntax::vscode::themes(&dir) {
                 match t {
                     Ok(t) => themes.push(t),
@@ -2646,15 +2654,20 @@ impl App {
                     Err(e) => self.toasts.error(format!("Extensión {name}: no se pudieron leer sus snippets: {e}")),
                 }
             }
-            langs.extend(forja_syntax::vscode::languages(&dir));
+            for g in forja_syntax::vscode::grammars(&dir, &exts_of) {
+                match g {
+                    Ok(g) => grammars.push(g),
+                    Err(e) => self.toasts.error(format!("Extensión {name}: no se pudo leer una gramática: {e}")),
+                }
+            }
         }
         self.hl.set_extra(themes);
+        self.hl.set_grammars(grammars);
+        // Los colores guardados de cada archivo son de las gramáticas de antes.
+        for d in &mut self.docs {
+            d.colors = Default::default();
+        }
         // Cada snippet con las extensiones de archivo de su lenguaje: las que declaren las extensiones y las habituales.
-        let exts_of = |lang: &str| -> Vec<String> {
-            let mut v: Vec<String> = langs.iter().filter(|l| l.0 == lang).flat_map(|l| l.1.clone()).collect();
-            v.extend(LANG_EXTS.iter().filter(|l| l.0 == lang).flat_map(|l| l.1.split(' ')).map(String::from));
-            v
-        };
         self.snippets = snips.into_iter().map(|s| (exts_of(&s.lang), s)).collect();
     }
 
