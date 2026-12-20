@@ -125,6 +125,7 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             let mut app = App { settings: Settings::load(), ..Default::default() };
             look::apply(&cc.egui_ctx, &app.settings);
+            app.load_ext_themes();
             app.side_open = app.settings.look.explorer != Side::Hidden;
             app.chat.model = app.settings.default_model.as_deref().and_then(|m| m.split_once('/')).map(|(p, m)| (p.into(), m.into()));
             // El hilo de cada servidor LSP despierta la ventana cuando llega algo.
@@ -2536,6 +2537,21 @@ impl App {
         }
     }
 
+    /// Temas de color de las extensiones activas (de VS Code: solo datos), para el código.
+    fn load_ext_themes(&mut self) {
+        let base = forja_config::ext::dir();
+        let mut themes = Vec::new();
+        for name in forja_config::ext::list(&base).into_iter().filter(|n| !self.settings.ext_off.contains(n)) {
+            for t in forja_syntax::vscode::themes(&base.join(&name)) {
+                match t {
+                    Ok(t) => themes.push(t),
+                    Err(e) => self.toasts.error(format!("Extensión {name}: no se pudo leer un tema: {e}")),
+                }
+            }
+        }
+        self.hl.set_extra(themes);
+    }
+
     /// Ajustes › Extensiones: instalar eligiendo un archivo o una carpeta (se copia a la carpeta de Forja), activar y quitar.
     fn extensions_page(&mut self, ui: &mut egui::Ui) {
         ui.heading("Extensiones");
@@ -2553,7 +2569,11 @@ impl App {
         });
         if let Some(src) = src {
             match forja_config::ext::install(&base, &src) {
-                Ok(name) => self.toasts.add(format!("Extensión instalada: {name}")),
+                Ok(name) => {
+                    self.load_ext_themes();
+                    let n = forja_syntax::vscode::themes(&base.join(&name)).len();
+                    self.toasts.add(if n > 0 { format!("Extensión instalada: {name} ({n} temas de color, en Ajustes › Apariencia)") } else { format!("Extensión instalada: {name}") });
+                }
                 Err(e) => self.toasts.error(format!("No se pudo instalar {}: {e}", src.display())),
             }
         }
@@ -2577,12 +2597,16 @@ impl App {
         if let Some(n) = toggle {
             if let Some(i) = self.settings.ext_off.iter().position(|x| *x == n) { self.settings.ext_off.remove(i); } else { self.settings.ext_off.push(n) }
             let _ = self.settings.save();
+            self.load_ext_themes();
         }
         if let Some(n) = remove {
             let ask = MessageDialog::new().set_title("Forja").set_description(format!("¿Quitar la extensión {n}? Se borra la copia de Forja; tu archivo original no se toca.")).set_buttons(MessageButtons::YesNo);
             if ask.show() == MessageDialogResult::Yes {
                 match forja_config::ext::remove(&base, &n) {
-                    Ok(()) => self.toasts.add(format!("Extensión quitada: {n}")),
+                    Ok(()) => {
+                        self.load_ext_themes();
+                        self.toasts.add(format!("Extensión quitada: {n}"));
+                    }
                     Err(e) => self.toasts.error(format!("No se pudo quitar {n}: {e}")),
                 }
             }
@@ -2591,7 +2615,7 @@ impl App {
 
     /// Ajustes en el centro de la ventana, en lugar del editor.
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
-        let mut page = self.page.take().unwrap_or_else(|| Page::Look(look::Page::new(&self.settings, ui.visuals().dark_mode)));
+        let mut page = self.page.take().unwrap_or_else(|| Page::Look(look::Page::new(&self.settings, ui.visuals().dark_mode, self.hl.extra_names())));
         ui.horizontal(|ui| {
             ui.heading("Ajustes");
             ui.add_space(16.0);
@@ -2602,7 +2626,7 @@ impl App {
                 page = Page::Extensions;
             }
             if ui.selectable_label(matches!(page, Page::Look(_)), "Apariencia").clicked() && !matches!(page, Page::Look(_)) {
-                page = Page::Look(look::Page::new(&self.settings, ui.visuals().dark_mode));
+                page = Page::Look(look::Page::new(&self.settings, ui.visuals().dark_mode, self.hl.extra_names()));
             }
             if ui.selectable_label(matches!(page, Page::Models(_)), "Modelos y API keys").clicked() && !matches!(page, Page::Models(_)) {
                 page = Page::Models(ModelsPage::default());

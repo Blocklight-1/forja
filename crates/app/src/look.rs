@@ -201,13 +201,16 @@ pub struct Page {
     save_name: String,
     /// Fuentes de la vista previa ya cargadas.
     loaded: (String, String),
+    /// Temas del código: los de Forja y los de las extensiones activas.
+    themes: Vec<String>,
 }
 
 impl Page {
-    pub fn new(s: &Settings, dark_now: bool) -> Page {
+    pub fn new(s: &Settings, dark_now: bool, extra_themes: Vec<String>) -> Page {
         let l = s.look.clone();
         let loaded = (l.ui_font.clone(), l.editor_font.clone());
-        Page { draft: l, mode: s.mode, dark: dark_now, fonts: font_choices(), save_name: String::new(), loaded }
+        let themes = forja_syntax::Highlighter::themes().into_iter().map(String::from).chain(extra_themes).collect();
+        Page { draft: l, mode: s.mode, dark: dark_now, fonts: font_choices(), save_name: String::new(), loaded, themes }
     }
 }
 
@@ -410,9 +413,8 @@ fn colors_ui(ui: &mut egui::Ui, p: &mut Page) {
     });
     ui.horizontal(|ui| {
         ui.label("Colores del código");
-        let themes: Vec<String> = forja_syntax::Highlighter::themes().into_iter().map(String::from).collect();
         let t = if p.dark { &mut p.draft.syntax_dark } else { &mut p.draft.syntax_light };
-        combo(ui, "sintaxis", t, &themes);
+        combo(ui, "sintaxis", t, &p.themes);
     });
 }
 

@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 egui = { version = "0.38.1", default-features = false }
 forja-core = { version = "0.1.0", path = "../core" }
+serde_json = "1.0.157"
 syntect = "5.3.0"
 two-face = "0.5.3"
 

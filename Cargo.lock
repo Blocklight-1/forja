@@ -1391,6 +1391,7 @@ version = "0.1.0"
 dependencies = [
  "egui",
  "forja-core",
+ "serde_json",
  "syntect",
  "two-face",
 ]

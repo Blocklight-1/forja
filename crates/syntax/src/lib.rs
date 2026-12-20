@@ -10,6 +10,8 @@ use syntect::{
 };
 use two_face::theme::{EmbeddedLazyThemeSet, EmbeddedThemeName};
 
+pub mod vscode;
+
 /// Cada cuántas líneas se guarda el estado del parser: menos memoria cuanto más grande, más trabajo al editar.
 const STEP: usize = 128;
 /// Tiempo de colorear por frame; si hace falta más (saltar al final de un archivo enorme), el resto sigue en los
@@ -22,11 +24,13 @@ const MAX_LINE: usize = 10_000;
 pub struct Highlighter {
     syntaxes: SyntaxSet,
     themes: EmbeddedLazyThemeSet,
+    /// Temas sacados de extensiones de VS Code instaladas, por nombre.
+    extra: Vec<(String, Theme)>,
 }
 
 impl Default for Highlighter {
     fn default() -> Self {
-        Self { syntaxes: two_face::syntax::extra_newlines(), themes: two_face::theme::extra() }
+        Self { syntaxes: two_face::syntax::extra_newlines(), themes: two_face::theme::extra(), extra: Vec::new() }
     }
 }
 
@@ -76,7 +80,19 @@ impl Highlighter {
         EmbeddedLazyThemeSet::theme_names().iter().map(|t| t.as_name()).collect()
     }
 
+    /// Los temas de las extensiones, que se añaden a la lista de [`Self::themes`]; sustituye los que hubiera.
+    pub fn set_extra(&mut self, themes: Vec<(String, Theme)>) {
+        self.extra = themes;
+    }
+
+    pub fn extra_names(&self) -> Vec<String> {
+        self.extra.iter().map(|t| t.0.clone()).collect()
+    }
+
     fn theme(&self, name: &str) -> &Theme {
+        if let Some((_, t)) = self.extra.iter().find(|t| t.0 == name) {
+            return t;
+        }
         let t = EmbeddedLazyThemeSet::theme_names().iter().copied().find(|t| t.as_name() == name);
         self.themes.get(t.unwrap_or(EmbeddedThemeName::OneHalfDark))
     }
