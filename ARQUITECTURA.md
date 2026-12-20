@@ -89,7 +89,9 @@ El servidor de un lenguaje solo se arranca al abrir un archivo de ese lenguaje. 
 | 11 ✅ | Pruebas de estrés (31 archivos: líneas de 10 M de caracteres, HTML de 200 000 líneas, comentarios sin cerrar, Unicode difícil, codificaciones, binario): todas por debajo de 40 MB + 3× el tamaño del archivo. Codificaciones: UTF-16 (con o sin BOM) y Windows-1252 se abren y se guardan igual; UTF-8 roto y binario, en solo lectura con aviso y «Editar igualmente». Teclado: F6/Mayús+F6 entre zonas, Ctrl+1 editor, Ctrl+0 lateral, Ctrl+Tab y Ctrl+AvPág/RePág entre pestañas, ←/→ en el árbol, Alt sola para los menús, anillo de foco visible | Uso con teclado y archivos raros |
 | Después | Depurador (DAP), marcas de git en el margen del editor, atajos configurables | — |
 
-## Plan del hito 12: lo que se trae de VS Code (decidido el 20-12-2026, sin empezar)
+## Plan del hito 12: lo que se trae de VS Code (decidido el 20-12-2026, en marcha)
+
+Estado (20-12-2026): bloques 1, 2 y 3 hechos, probados en la ventana y con commit (RAM 34,8–35,2 MB tras usarla; 40,7–41,2 MB medida 10 s después de abrir: pendiente comparar con la versión anterior, ya compilada en `..\forja-antes`). Bloque 4 (aspecto) escrito y compilado, sin probar ni commit. Faltan 5 (modo restringido) y la entrevista de extensiones. Decisión tomada al hacerlo: los errores ya no abren una ventana de Windows, van a los avisos en rojo y a la campana.
 
 Regla legal: se toman ideas de interfaz (menús, barra de iconos, esquema, navegación), que no tienen derechos de autor, pero nunca el nombre ni el logo de VS Code, sus iconos «Codicons», sus textos ni la marca «Copilot». Iconos solo de Phosphor (MIT) y textos propios. No imitar su combinación de colores y disposición hasta parecerse a VS Code: el diseño 7 es propio.
 
