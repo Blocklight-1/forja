@@ -116,8 +116,16 @@ fn system(root: &Path, mode: Permission) -> String {
 }
 
 impl Agent {
-    pub fn start(provider: &Provider, key: Option<String>, root: PathBuf, permission: Permission, wake: Wake) -> Result<Agent, String> {
+    /// `past`: conversación guardada que se retoma, como (es del usuario, texto).
+    // shortcut: de una conversación guardada se retoma solo el texto, no las llamadas a herramientas ni sus resultados.
+    pub fn start(provider: &Provider, key: Option<String>, root: PathBuf, permission: Permission, past: Vec<(bool, String)>, wake: Wake) -> Result<Agent, String> {
         let mut backend = backend(provider, key)?;
+        for (user, text) in past.into_iter().filter(|p| !p.1.trim().is_empty()) {
+            match &mut backend {
+                Backend::Anthropic(_, h) => h.push(if user { BetaMessageParam::user(text) } else { BetaMessageParam::assistant(text) }),
+                Backend::OpenAi { history, .. } => history.push(json!({"role": if user { "user" } else { "assistant" }, "content": text})),
+            }
+        }
         let (tx, cmds) = channel::<Msg>();
         let (events, rx) = channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -854,7 +862,7 @@ mod tests {
         let dir = std::env::temp_dir().join("forja_test_real");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("dato.txt"), "La clave secreta del test es: albaricoque\n").unwrap();
-        let agent = Agent::start(&p, key::load(&name), dir, Permission::Ask, Arc::new(|| {})).unwrap();
+        let agent = Agent::start(&p, key::load(&name), dir, Permission::Ask, Vec::new(), Arc::new(|| {})).unwrap();
         agent.send("Lee el archivo dato.txt con tus herramientas y dime solo la palabra que hay tras los dos puntos.".into(), &std::env::var("FORJA_MODEL").unwrap(), Effort::Low);
         let (mut text, mut used_tool) = (String::new(), false);
         loop {
@@ -889,7 +897,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("saludo.txt"), "linea 1\nHola mundo\nlinea 3\n").unwrap();
-        let agent = Agent::start(&p, key::load(&name), dir.clone(), Permission::Auto, Arc::new(|| {})).unwrap();
+        let agent = Agent::start(&p, key::load(&name), dir.clone(), Permission::Auto, Vec::new(), Arc::new(|| {})).unwrap();
         agent.send("En saludo.txt cambia «mundo» por «Forja» con edit_file. Después ejecuta el comando `type saludo.txt` y dime qué muestra.".into(), &std::env::var("FORJA_MODEL").unwrap(), Effort::Low);
         let (mut before, mut ran) = (false, false);
         loop {

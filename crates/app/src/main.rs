@@ -11,7 +11,7 @@ mod seti;
 mod view;
 
 use eframe::egui;
-use forja_config::{Settings, Side};
+use forja_config::{Settings, Side, chats};
 use parts::ph;
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult};
 use egui::text::{CCursor, CCursorRange};
@@ -519,7 +519,16 @@ struct Chat {
     plan_ready: bool,
     /// Caracteres que lleva razonando el modelo antes de escribir.
     thinking: usize,
+    /// Archivo donde se guarda esta conversación (se crea con el primer mensaje).
+    saved: Option<PathBuf>,
+    /// Conversación guardada que el agente retoma al arrancar.
+    past: Vec<(bool, String)>,
+    /// Archivos que van con el próximo mensaje.
+    attached: Vec<PathBuf>,
 }
+
+/// Lo más que puede ocupar un archivo adjunto al chat.
+const ATTACH_MAX: usize = 512 * 1024;
 
 #[derive(Clone)]
 enum Req {
@@ -1065,20 +1074,77 @@ impl App {
         if self.chat.agent.is_none() {
             let root = self.root.clone().or_else(|| self.docs.get(self.active).map(|d| forja_lsp::project_root(&d.path, None)));
             let key = forja_agent::key::load(&prov);
-            match forja_agent::Agent::start(&provider, key, root.unwrap_or_else(|| ".".into()), self.settings.permission, self.lsp.wake.clone()) {
+            let past = std::mem::take(&mut self.chat.past);
+            match forja_agent::Agent::start(&provider, key, root.unwrap_or_else(|| ".".into()), self.settings.permission, past, self.lsp.wake.clone()) {
                 Ok(a) => self.chat.agent = Some(a),
                 Err(e) => return self.chat.msgs.push((Who::Note, format!("Error: {e}"))),
             }
         }
-        // El archivo abierto va como contexto solo si se pide: cuesta tokens.
-        let mut prompt = text.clone();
-        if let Some(d) = self.docs.get(self.active).filter(|_| self.chat.with_file) {
-            prompt = format!("Archivo abierto: {}\n```\n{}\n```\n\n{text}", d.path.display(), d.text.rope);
+        // El archivo abierto va como contexto solo si se pide: cuesta tokens. Los adjuntos, siempre.
+        let mut prompt = String::new();
+        if let Some(d) = self.docs.get(self.active).filter(|d| self.chat.with_file && !d.help) {
+            prompt += &format!("Archivo abierto: {}\n```\n{}\n```\n\n", d.path.display(), d.text.rope);
         }
-        self.chat.msgs.push((Who::User, text));
+        let mut shown = text.clone();
+        let files = std::mem::take(&mut self.chat.attached);
+        if !files.is_empty() {
+            let names: Vec<String> = files.iter().map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+            shown += &format!("\n\n{} {}", ph::PAPERCLIP, names.join(", "));
+        }
+        for f in files {
+            match disk::read(&f) {
+                Ok((t, _, None)) if t.len() <= ATTACH_MAX => prompt += &format!("Archivo adjunto: {}\n```\n{t}\n```\n\n", f.display()),
+                Ok((t, _, None)) => self.toasts.error(format!("{} no se adjunta: ocupa {} KB y el máximo son {} KB", f.display(), t.len() / 1024, ATTACH_MAX / 1024)),
+                Ok(_) => self.toasts.error(format!("{} no se adjunta: no es texto", f.display())),
+                Err(e) => self.toasts.error(format!("{} no se adjunta: {e}", f.display())),
+            }
+        }
+        prompt += &text;
+        self.chat.msgs.push((Who::User, shown));
         (self.chat.busy, self.chat.plan_ready, self.chat.thinking) = (true, false, 0);
         self.chat.undo.clear();
         self.chat.agent.as_ref().unwrap().send(prompt, &model, self.settings.effort);
+        if self.chat.saved.is_none() {
+            let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let dir = chats::dir(&self.project_dir().unwrap_or_default());
+            self.chat.saved = Some(dir.join(chats::file_name(secs, &text)));
+        }
+        self.chat_save();
+    }
+
+    /// Guarda la conversación en su archivo (se crea al enviar el primer mensaje).
+    fn chat_save(&mut self) {
+        let (Some(file), Some((provider, model))) = (&self.chat.saved, &self.chat.model) else { return };
+        let who = |w: &Who| match w {
+            Who::User => "user",
+            Who::Model => "model",
+            Who::Note => "note",
+        };
+        let msgs = self.chat.msgs.iter().map(|(w, t)| (who(w).to_owned(), t.clone())).collect();
+        let chat = chats::Chat { provider: provider.clone(), model: model.clone(), msgs };
+        if let Err(e) = chats::save(file, &chat) {
+            self.toasts.error(format!("No se pudo guardar la conversación: {e}"));
+        }
+    }
+
+    /// Abre una conversación guardada: se ve entera y el modelo la retoma al enviar el siguiente mensaje.
+    fn chat_open(&mut self, file: PathBuf) {
+        let chat = match chats::load(&file) {
+            Ok(c) => c,
+            Err(e) => return self.toasts.error(format!("No se pudo abrir la conversación: {e}")),
+        };
+        let msgs: Vec<(Who, String)> = chat
+            .msgs
+            .into_iter()
+            .map(|(w, t)| (match w.as_str() { "user" => Who::User, "model" => Who::Model, _ => Who::Note }, t))
+            .collect();
+        let c = &mut self.chat;
+        c.past = msgs.iter().filter(|m| m.0 != Who::Note).map(|(w, t)| (*w == Who::User, t.clone())).collect();
+        (c.agent, c.msgs, c.saved, c.context, c.plan_ready) = (None, msgs, Some(file), 0, false);
+        (c.usage, c.undo) = (String::new(), Vec::new());
+        if self.settings.providers.iter().any(|p| p.name == chat.provider) {
+            c.model = Some((chat.provider, chat.model));
+        }
     }
 
     /// Devuelve al agente la salida de sus comandos cuando acaban en el terminal.
@@ -1161,10 +1227,12 @@ impl App {
                 forja_agent::Event::Done(u) => {
                     (self.chat.busy, self.chat.usage) = (false, u);
                     self.chat.plan_ready = self.settings.permission == forja_config::Permission::Plan;
+                    self.chat_save();
                 }
                 forja_agent::Event::Error(e) => {
                     self.chat.busy = false;
                     self.chat.msgs.push((Who::Note, format!("Error: {e}")));
+                    self.chat_save();
                 }
             }
         }
@@ -1178,60 +1246,69 @@ impl App {
             }
             return;
         }
+        let project = self.project_dir().unwrap_or_default();
         let c = &mut self.chat;
         let mut open_models = false;
         let mut close = false;
+        let (mut open_chat, mut delete_chat) = (None, None);
         parts::header(ui, ph::CHAT_CIRCLE_DOTS, "Chat", |ui| {
             close = parts::icon_button(ui, ph::X, "Cerrar el chat (Ctrl+L)").clicked();
             if parts::icon_button(ui, ph::KEY, "Modelos y API keys").clicked() {
                 open_models = true;
             }
             if parts::icon_button(ui, ph::PLUS, "Nueva conversación").clicked() && !c.busy {
-                (c.agent, c.msgs, c.usage) = (None, Vec::new(), String::new());
+                (c.agent, c.msgs, c.usage, c.saved, c.past, c.context) = (None, Vec::new(), String::new(), None, Vec::new(), 0);
             }
+            // La lista se lee del disco solo con el menú abierto; cada conversación se carga al elegirla.
+            ui.menu_button(ph::CLOCK_COUNTER_CLOCKWISE, |ui| {
+                let list = chats::list(&project);
+                if list.is_empty() {
+                    ui.weak("Aún no hay conversaciones guardadas en esta carpeta.");
+                }
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    for (file, title, _) in list {
+                        ui.horizontal(|ui| {
+                            if parts::icon_button(ui, ph::TRASH, "Borrar esta conversación").clicked() {
+                                delete_chat = Some(file.clone());
+                            }
+                            let current = c.saved.as_ref() == Some(&file);
+                            let title = if title.is_empty() { "(sin título)".to_owned() } else { title };
+                            if ui.add_enabled(!c.busy, egui::Button::selectable(current, title)).clicked() {
+                                open_chat = Some(file);
+                                ui.close();
+                            }
+                        });
+                    }
+                });
+            })
+            .response
+            .on_hover_text("Conversaciones guardadas de esta carpeta");
         });
         c.open &= !close;
-        ui.horizontal(|ui| {
-            let shown = c.model.as_ref().map_or("Elige un modelo".to_owned(), |(p, m)| format!("{p} · {m}"));
-            egui::ComboBox::from_id_salt("modelo").width(230.0).selected_text(shown).show_ui(ui, |ui| {
-                for p in &self.settings.providers {
-                    ui.strong(&p.name);
-                    if p.models.is_empty() {
-                        ui.weak("  sin modelos: cárgalos en Ajustes");
-                    }
-                    for m in p.models.iter().filter(|m| forja_agent::is_chat_model(m)) {
-                        ui.selectable_value(&mut c.model, Some((p.name.clone(), m.clone())), format!("  {m}"));
-                    }
-                }
-            });
-        });
         if open_models {
             self.exec(Cmd::Models);
         }
+        if let Some(f) = open_chat {
+            self.chat_open(f);
+        }
+        if let Some(f) = delete_chat {
+            let ask = MessageDialog::new().set_title("Forja").set_description("¿Borrar esta conversación? No se puede deshacer.").set_buttons(MessageButtons::YesNo);
+            if ask.show() == MessageDialogResult::Yes {
+                match fs::remove_file(&f) {
+                    Ok(()) if self.chat.saved.as_ref() == Some(&f) => self.chat.saved = None,
+                    Ok(()) => {}
+                    Err(e) => self.toasts.error(format!("No se pudo borrar la conversación: {e}")),
+                }
+            }
+        }
         use forja_config::{Effort, Permission};
-        let modes = [
-            (Permission::Ask, ph::SHIELD_CHECK, "Preguntar siempre", "Lee libre; pide permiso para escribir y ejecutar"),
-            (Permission::AcceptEdits, ph::PENCIL_SIMPLE, "Aceptar ediciones", "Escribe sin preguntar; los comandos piden permiso"),
-            (Permission::Auto, ph::LIGHTNING, "Automático", "Hace todo sin preguntar"),
-            (Permission::Plan, ph::LIST_CHECKS, "Planificación", "Solo lee y propone un plan para aprobar"),
-        ];
-        let mut mode = self.settings.permission;
         let mut effort = self.settings.effort;
         ui.horizontal(|ui| {
-            let (_, icon, name, _) = modes.iter().find(|m| m.0 == mode).unwrap();
-            egui::ComboBox::from_id_salt("permisos").selected_text(format!("{icon} {name}")).show_ui(ui, |ui| {
-                for (m, icon, name, tip) in modes {
-                    ui.selectable_value(&mut mode, m, format!("{icon}  {name}")).on_hover_text(tip);
-                }
-            });
             ui.label(egui::RichText::new(ph::GAUGE).weak()).on_hover_text("Esfuerzo: cuánto piensa el modelo antes de responder");
             for (e, name) in [(Effort::Low, "Bajo"), (Effort::Medium, "Medio"), (Effort::High, "Alto"), (Effort::Max, "Máx.")] {
                 ui.selectable_value(&mut effort, e, name);
             }
         });
-        if mode != self.settings.permission {
-            self.set_permission(mode);
-        }
         if effort != self.settings.effort {
             self.settings.effort = effort;
             let _ = self.settings.save();
@@ -1271,7 +1348,8 @@ impl App {
         }
         let c = &mut self.chat;
         ui.checkbox(&mut c.with_file, "Incluir el archivo abierto");
-        let bottom = 130.0 + if c.ask.is_some() { 300.0 } else { 0.0 } + if c.undo.is_empty() && !c.plan_ready { 0.0 } else { 30.0 };
+        let chips = if c.attached.is_empty() { 0.0 } else { 28.0 };
+        let bottom = 120.0 + chips + if c.ask.is_some() { 300.0 } else { 0.0 } + if c.undo.is_empty() && !c.plan_ready { 0.0 } else { 30.0 };
         egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).max_height(ui.available_height() - bottom).show(ui, |ui| {
             for (who, text) in &c.msgs {
                 match who {
@@ -1334,20 +1412,75 @@ impl App {
             }
         });
         ui.weak(&c.usage);
+        // Adjuntos: cada uno con su × para quitarlo antes de enviar.
+        if !c.attached.is_empty() {
+            let mut remove = None;
+            ui.horizontal_wrapped(|ui| {
+                for (i, f) in c.attached.iter().enumerate() {
+                    let name = f.file_name().unwrap_or_default().to_string_lossy();
+                    if ui.small_button(format!("{} {name}  {}", ph::PAPERCLIP, ph::X)).on_hover_text(format!("{}\nQuitar", f.display())).clicked() {
+                        remove = Some(i);
+                    }
+                }
+            });
+            if let Some(i) = remove {
+                c.attached.remove(i);
+            }
+        }
         let input = egui::TextEdit::multiline(&mut c.input).desired_rows(3).desired_width(f32::INFINITY).hint_text("Pregunta al modelo (Ctrl+Intro envía)");
         let r = ui.add(input);
         take_focus(&mut self.zone_req, &mut self.zone, Zone::Chat, &r);
         let ctrl_enter = r.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
         let mut send = ctrl_enter;
+        // Debajo de la caja: adjuntar, modelo y modo de permisos, y enviar a la derecha.
+        let modes = [
+            (Permission::Ask, ph::SHIELD_CHECK, "Preguntar siempre", "Lee libre; pide permiso para escribir y ejecutar"),
+            (Permission::AcceptEdits, ph::PENCIL_SIMPLE, "Aceptar ediciones", "Escribe sin preguntar; los comandos piden permiso"),
+            (Permission::Auto, ph::LIGHTNING, "Automático", "Hace todo sin preguntar"),
+            (Permission::Plan, ph::LIST_CHECKS, "Planificación", "Solo lee y propone un plan para aprobar"),
+        ];
+        let mut mode = self.settings.permission;
+        let mut attach = false;
         ui.horizontal(|ui| {
-            if c.busy {
-                if ui.button(format!("{} Parar", ph::STOP)).clicked() {
-                    if let Some(a) = &c.agent { a.stop.store(true, std::sync::atomic::Ordering::Relaxed) }
+            attach = parts::icon_button(ui, ph::PAPERCLIP, "Adjuntar archivos de texto").clicked();
+            let shown = c.model.as_ref().map_or("Elige un modelo".to_owned(), |(_, m)| m.clone());
+            egui::ComboBox::from_id_salt("modelo").width(150.0).truncate().selected_text(shown).show_ui(ui, |ui| {
+                for p in &self.settings.providers {
+                    ui.strong(&p.name);
+                    if p.models.is_empty() {
+                        ui.weak("  sin modelos: cárgalos en Ajustes");
+                    }
+                    for m in p.models.iter().filter(|m| forja_agent::is_chat_model(m)) {
+                        ui.selectable_value(&mut c.model, Some((p.name.clone(), m.clone())), format!("  {m}"));
+                    }
                 }
-            } else if ui.add_enabled(c.model.is_some(), egui::Button::new(format!("{} Enviar", ph::PAPER_PLANE_RIGHT))).on_disabled_hover_text("Elige antes un modelo").clicked() {
-                send = true;
-            }
+            });
+            let (_, icon, name, _) = modes.iter().find(|m| m.0 == mode).unwrap();
+            egui::ComboBox::from_id_salt("permisos").selected_text(*icon).show_ui(ui, |ui| {
+                for (m, icon, name, tip) in modes {
+                    ui.selectable_value(&mut mode, m, format!("{icon}  {name}")).on_hover_text(tip);
+                }
+            })
+            .response
+            .on_hover_text(format!("Permisos: {name}"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if c.busy {
+                    if ui.button(format!("{} Parar", ph::STOP)).clicked() {
+                        if let Some(a) = &c.agent { a.stop.store(true, std::sync::atomic::Ordering::Relaxed) }
+                    }
+                } else if ui.add_enabled(c.model.is_some(), egui::Button::new(format!("{} Enviar", ph::PAPER_PLANE_RIGHT))).on_disabled_hover_text("Elige antes un modelo").clicked() {
+                    send = true;
+                }
+            });
         });
+        if attach {
+            if let Some(files) = FileDialog::new().set_directory(&project).pick_files() {
+                self.chat.attached.extend(files);
+            }
+        }
+        if mode != self.settings.permission {
+            self.set_permission(mode);
+        }
         if undo {
             self.agent_undo();
         }

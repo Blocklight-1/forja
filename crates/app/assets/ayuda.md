@@ -148,11 +148,19 @@ python = "pyright-langserver --stdio"
 - `Ctrl+L` abre el chat. La primera vez pide añadir un proveedor: Ajustes › Modelos y API keys.
 - **Proveedores**: Anthropic, OpenAI, Google Gemini, Mistral, OpenRouter, NVIDIA NIM, Groq, DeepSeek, xAI, Together, Fireworks, Ollama (local, sin clave) y cualquier otro compatible con la API de OpenAI poniendo su URL.
 - Las **claves** se guardan en el Administrador de credenciales de Windows, nunca en un archivo. Solo salen del equipo hacia su propio proveedor.
-- Al guardar un proveedor, Forja le pide su lista de modelos. Elige el modelo en la lista de arriba del chat. Ningún modelo viene elegido de serie; puedes fijar uno por defecto en Ajustes.
+- Al guardar un proveedor, Forja le pide su lista de modelos. Elige el modelo en la lista de **debajo de la caja de texto**; a su lado está el modo de permisos. Ningún modelo viene elegido de serie; puedes fijar uno por defecto en Ajustes.
 - `Ctrl+Intro` envía. **Parar** corta la respuesta.
 - **Incluir el archivo abierto** manda el archivo activo con tu pregunta (cuesta tokens).
+- **Adjuntar** (el clip, abajo a la izquierda): elige uno o varios archivos de texto que irán con el próximo mensaje. Salen encima de la caja; un clic en uno lo quita. Cada adjunto puede ocupar hasta 512 KB; las imágenes y otros binarios no se adjuntan.
+
+## Conversaciones guardadas
+
+- Cada conversación se guarda sola, por carpeta de proyecto, al enviar el primer mensaje y al acabar cada respuesta. No hay límite.
+- El botón del reloj, arriba del chat, lista las conversaciones de la carpeta abierta, la más reciente primero. Un clic abre una: se ve entera y el modelo la retoma con tu siguiente mensaje (recuerda lo que se dijo, no lo que hizo con las herramientas).
+- La papelera de cada una la borra (pide confirmación). Solo se borran así, a mano.
+- El `+` empieza una conversación nueva. Las conversaciones se guardan en `%APPDATA%\forja\chats`.
 - **Barra de contexto**: cuánto ocupa la conversación frente al máximo del modelo. Cuando pasa del 80 % se pone de otro color y aparece un botón para **resumir**: el modelo resume la conversación y se sigue con el resumen. En el menú `⋯` puedes corregir el tamaño de contexto del modelo.
-- **Esfuerzo**: cuánto piensa el modelo antes de responder (Bajo, Medio, Alto, Máx.). Más esfuerzo, más lento y más caro.
+- **Esfuerzo** (arriba del chat): cuánto piensa el modelo antes de responder (Bajo, Medio, Alto, Máx.). Más esfuerzo, más lento y más caro.
 
 ## Lo que puede hacer el agente
 
@@ -161,7 +169,7 @@ El modelo del chat puede trabajar en la carpeta abierta con estas herramientas:
 - **Leer, listar y buscar** archivos: sin preguntar.
 - **Escribir o editar** archivos y **ejecutar comandos**: según el modo de permisos.
 
-Modos de permisos (lista junto al modelo):
+Modos de permisos (la lista con el escudo, junto al modelo):
 
 - **Preguntar siempre**: pide permiso cada vez que quiere escribir o ejecutar. Para escribir te enseña las diferencias antes.
 - **Aceptar ediciones**: escribe sin preguntar; los comandos siguen pidiendo permiso.

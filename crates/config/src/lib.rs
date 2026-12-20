@@ -270,6 +270,83 @@ impl Settings {
     }
 }
 
+/// Conversaciones del chat guardadas, una por archivo en `%APPDATA%\forja\chats\<carpeta>\`. El nombre del archivo
+/// lleva la fecha y el título, así la lista se hace sin abrir ninguna: solo se lee la que se abre.
+pub mod chats {
+    use serde::{Deserialize, Serialize};
+    use std::{fs, io, path::{Path, PathBuf}};
+
+    #[derive(Serialize, Deserialize, Default, Debug, PartialEq)]
+    pub struct Chat {
+        pub provider: String,
+        pub model: String,
+        /// (quién: "user", "model" o "note"; texto)
+        pub msgs: Vec<(String, String)>,
+    }
+
+    /// FNV-1a: el mismo número en cualquier versión de Rust (el hash de la biblioteca estándar puede cambiar).
+    fn fnv(s: &str) -> u64 {
+        s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
+    }
+
+    /// Carpeta de las conversaciones de un proyecto: su nombre y un número sacado de su ruta.
+    pub fn dir(project: &Path) -> PathBuf {
+        let name: String = project.file_name().unwrap_or_default().to_string_lossy().to_lowercase().chars().filter(|c| c.is_alphanumeric() || "-_".contains(*c)).take(40).collect();
+        super::dir().join("chats").join(format!("{name}-{:016x}", fnv(&project.to_string_lossy().to_lowercase())))
+    }
+
+    /// Nombre de archivo para una conversación nueva: segundos desde 1970 y su título sin caracteres prohibidos.
+    pub fn file_name(secs: u64, title: &str) -> String {
+        let t: String = title.chars().map(|c| if "\\/:*?\"<>|\r\n\t".contains(c) { ' ' } else { c }).take(60).collect();
+        format!("{secs} {}.json", t.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+
+    /// Las conversaciones guardadas del proyecto, la más reciente primero: (archivo, título, segundos).
+    pub fn list(project: &Path) -> Vec<(PathBuf, String, u64)> {
+        let mut v: Vec<_> = fs::read_dir(dir(project))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().strip_suffix(".json")?.to_owned();
+                let (secs, title) = name.split_once(' ').unwrap_or((&name, ""));
+                Some((e.path(), title.to_owned(), secs.parse().ok()?))
+            })
+            .collect();
+        v.sort_by_key(|c| std::cmp::Reverse(c.2));
+        v
+    }
+
+    pub fn load(file: &Path) -> io::Result<Chat> {
+        Ok(serde_json::from_str(&fs::read_to_string(file)?)?)
+    }
+
+    pub fn save(file: &Path, chat: &Chat) -> io::Result<()> {
+        fs::create_dir_all(file.parent().unwrap_or(Path::new(".")))?;
+        let tmp = file.with_extension("tmp");
+        fs::write(&tmp, serde_json::to_string(chat)?)?;
+        fs::rename(tmp, file)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn names_and_listing() {
+            assert_eq!(file_name(5, "¿Qué hace\n main.rs: <esto>?"), "5 ¿Qué hace main.rs esto.json");
+            assert_eq!(dir(Path::new("C:\\A\\Mi Proyecto")), dir(Path::new("c:\\a\\mi proyecto")), "Windows no distingue mayúsculas");
+            let tmp = std::env::temp_dir().join("forja_test_chats");
+            let _ = fs::remove_dir_all(&tmp);
+            let c = Chat { provider: "P".into(), model: "m".into(), msgs: vec![("user".into(), "hola".into())] };
+            save(&tmp.join(file_name(10, "viejo")), &c).unwrap();
+            save(&tmp.join(file_name(20, "nuevo")), &c).unwrap();
+            assert_eq!(load(&tmp.join("20 nuevo.json")).unwrap(), c);
+            fs::remove_dir_all(&tmp).unwrap();
+        }
+    }
+}
+
 pub fn dir() -> PathBuf {
     std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("forja")
 }

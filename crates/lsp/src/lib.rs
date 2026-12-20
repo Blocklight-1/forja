@@ -756,13 +756,14 @@ mod tests {
         s.open(&file, "dart", text);
         s.definition(&file, (3, 9)); // `doble` en la llamada
         let (mut def, mut comp, mut asked) = (None, None, false);
-        let (mut hover, mut refs, mut rename) = (None, None, None);
+        let (mut hover, mut refs, mut rename, mut syms) = (None, None, None, None);
         for _ in 0..300 {
             if !asked && !s.diagnostics(&file).is_empty() {
                 s.completion(&file, (4, 4)); // tras `s.`, ya con el archivo analizado
                 s.hover(&file, (3, 9));
                 s.references(&file, (0, 5));
                 s.rename(&file, (0, 5), "triple");
+                s.symbols(&file);
                 asked = true;
             }
             for ev in s.poll() {
@@ -772,10 +773,11 @@ mod tests {
                     Event::Hover(_, _, t) => hover = Some(t),
                     Event::References(r) => refs = Some(r),
                     Event::Rename(r) => rename = Some(r),
+                    Event::Symbols(_, l) => syms = Some(l),
                     Event::Formatting(..) | Event::Failed(_) => {}
                 }
             }
-            if def.is_some() && comp.is_some() && hover.is_some() && refs.is_some() && rename.is_some() {
+            if def.is_some() && comp.is_some() && hover.is_some() && refs.is_some() && rename.is_some() && syms.is_some() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -788,6 +790,7 @@ mod tests {
         let hover = hover.expect("sin documentación al pasar el ratón");
         assert!(hover.contains("doble"), "{hover}");
         assert_eq!(refs.expect("sin referencias").len(), 2, "declaración y uso");
+        assert!(syms.expect("sin esquema").iter().any(|s| s.kind == 12), "falta la función en el esquema");
         let rename = rename.expect("sin renombrar");
         assert_eq!(rename.iter().map(|(_, e)| e.len()).sum::<usize>(), 2);
     }
