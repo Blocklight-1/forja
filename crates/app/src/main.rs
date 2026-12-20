@@ -2853,6 +2853,14 @@ impl eframe::App for App {
         let look = self.settings.look.clone();
         let bars = look::rgb(look::colors(&look, ui.visuals().dark_mode).bars);
         let bar_frame = egui::Frame::side_top_panel(ui.style()).fill(bars);
+        // Tarjetas: cada panel redondeado y separado de los demás sobre el color de las barras.
+        let cards = look.cards();
+        let line = ui.visuals().widgets.noninteractive.bg_stroke.color;
+        let card = |fill: egui::Color32| egui::Frame::new().fill(fill).corner_radius(8).inner_margin(8).outer_margin(4).stroke(egui::Stroke::new(look.borders.min(1.0), line));
+        let panel_frame = if cards { card(ui.visuals().panel_fill) } else { egui::Frame::side_top_panel(ui.style()) };
+        if cards {
+            ui.painter().rect_filled(ui.max_rect(), 0.0, bars);
+        }
         egui::Panel::top("menu").frame(bar_frame).show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 let archivo = ui.menu_button("Archivo", |ui| {
@@ -2968,6 +2976,26 @@ impl eframe::App for App {
                 let (b, f) = (!self.back.is_empty(), !self.fwd.is_empty());
                 if ui.add_enabled_ui(b, |ui| parts::icon_button(ui, ph::ARROW_LEFT, "Atrás (Alt+←)")).inner.clicked() { self.go(true) }
                 if ui.add_enabled_ui(f, |ui| parts::icon_button(ui, ph::ARROW_RIGHT, "Adelante (Alt+→)")).inner.clicked() { self.go(false) }
+                // Caja de búsqueda en el centro de la barra (o justo tras los menús si no cabe) que abre la paleta.
+                let w = 360.0_f32.min(ui.available_width() - 140.0);
+                if w > 160.0 {
+                    let h = ui.spacing().interact_size.y + 2.0;
+                    let x0 = (ui.max_rect().center().x - w / 2.0).max(ui.cursor().min.x + 8.0);
+                    let rect = egui::Rect::from_min_size(egui::pos2(x0, ui.max_rect().center().y - h / 2.0), egui::vec2(w, h));
+                    if parts::search_box(ui, rect, "Buscar una orden", "Ctrl+Mayús+P").clicked() {
+                        self.palette = Some(Palette::new(Mode::Commands, String::new()));
+                    }
+                }
+                // Botones de disposición, a la derecha: lateral, panel de abajo y chat (con el acento si están a la vista).
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let toggle = |ui: &mut egui::Ui, icon: &str, tip: &str, on: bool| {
+                        let color = if on { ui.visuals().hyperlink_color } else { ui.visuals().weak_text_color() };
+                        ui.add(egui::Button::new(egui::RichText::new(icon).color(color)).frame(false)).on_hover_text(tip).clicked()
+                    };
+                    if toggle(ui, ph::CHAT_CIRCLE_DOTS, "Mostrar/ocultar el chat (Ctrl+L)", self.chat.open) { self.exec(Cmd::Chat) }
+                    if toggle(ui, ph::SQUARE_HALF_BOTTOM, "Mostrar/ocultar el panel de abajo (Ctrl+J)", self.term_open) { self.exec(Cmd::Terminal) }
+                    if toggle(ui, ph::SIDEBAR_SIMPLE, "Mostrar/ocultar la barra lateral (Ctrl+B)", self.side_open) { self.exec(Cmd::Sidebar) }
+                });
                 // Esc cierra el menú abierto y deja el foco en su botón, para seguir con ← → e Intro.
                 let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
                 for m in [&archivo, &editar, &seleccion, &ver, &ir, &codigo, &tareas, &ajustes, &ayuda] {
@@ -3029,21 +3057,47 @@ impl eframe::App for App {
             parts::bell_list(ctx, &mut self.toasts, &mut self.bell_open, bell);
         }
 
+        let tabs = [
+            (Tab::Files, ph::FILES, "Archivos (Ctrl+Mayús+E)"),
+            (Tab::Search, ph::MAGNIFYING_GLASS, "Buscar (Ctrl+Mayús+F)"),
+            (Tab::Git, ph::GIT_BRANCH, "Git (Ctrl+Mayús+G)"),
+            (Tab::Outline, ph::TREE_STRUCTURE, "Esquema"),
+            (Tab::History, ph::CLOCK_COUNTER_CLOCKWISE, "Historial"),
+        ];
+        // Barra de iconos vertical en el borde, por fuera del lateral; un clic en el icono abierto lo cierra.
+        let rail = look.rail() && look.explorer != Side::Hidden;
+        let rail_rect = rail.then(|| {
+            let p = if look.explorer == Side::Right { egui::Panel::right("iconos") } else { egui::Panel::left("iconos") };
+            let frame = egui::Frame::new().fill(bars).inner_margin(egui::Margin::symmetric(4, 6));
+            p.resizable(false).exact_size(44.0).frame(frame).show(ui, |ui| {
+                for (tab, icon, name) in tabs {
+                    let r = parts::rail_button(ui, icon, name, self.side_open && self.side == tab);
+                    if self.side == tab {
+                        self.take_focus(Zone::Side, &r);
+                    }
+                    if r.clicked() {
+                        self.exec(Cmd::Show(tab));
+                    }
+                }
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                    if parts::rail_button(ui, ph::GEAR, "Ajustes (Ctrl+,)", self.settings_open).clicked() {
+                        if self.settings_open { self.settings_open = false } else { self.exec(Cmd::Look) }
+                    }
+                });
+            })
+            .response
+            .rect
+        });
+
         // Los paneles entran y salen deslizándose (show_collapsible anima entre abierto y cerrado).
         let side = if look.explorer == Side::Right { egui::Panel::right("lateral") } else { egui::Panel::left("lateral") };
         let mut side_open = self.side_open;
-        let side_rect = side.resizable(true).default_size(260.0).show_collapsible(ui, &mut side_open, |ui| {
-            ui.horizontal(|ui| {
-                let tabs = [
-                    (Tab::Files, ph::FILES, "Archivos"),
-                    (Tab::Search, ph::MAGNIFYING_GLASS, "Buscar"),
-                    (Tab::Git, ph::GIT_BRANCH, "Git"),
-                    (Tab::Outline, ph::TREE_STRUCTURE, "Esquema"),
-                    (Tab::History, ph::CLOCK_COUNTER_CLOCKWISE, "Historial"),
-                ];
+        let side_rect = side.resizable(true).default_size(260.0).frame(panel_frame).show_collapsible(ui, &mut side_open, |ui| {
+            if !rail {
+                ui.horizontal(|ui| {
                 for (tab, icon, name) in tabs {
                     // Cinco no caben con nombre: solo la elegida lo lleva; las demás, al pasar el ratón.
-                    let label = if self.side == tab { name } else { "" };
+                    let label = if self.side == tab { name.split(" (").next().unwrap_or(name) } else { "" };
                     let r = parts::side_tab(ui, icon, label, self.side == tab).on_hover_text(name);
                     if self.side == tab {
                         self.take_focus(Zone::Side, &r);
@@ -3053,8 +3107,9 @@ impl eframe::App for App {
                         self.side_open = true;
                     }
                 }
-            });
-            ui.add_space(4.0);
+                });
+                ui.add_space(4.0);
+            }
             match self.side {
                 Tab::Files => match self.root.clone() {
                     Some(root) => {
@@ -3113,11 +3168,11 @@ impl eframe::App for App {
 
         let chat_side = if look.chat == Side::Left { egui::Panel::left("chat") } else { egui::Panel::right("chat") };
         let mut chat_open = self.chat.open;
-        let chat_rect = chat_side.resizable(true).default_size(380.0).show_collapsible(ui, &mut chat_open, |ui| self.chat_panel(ui)).map(|r| r.response.rect);
+        let chat_rect = chat_side.resizable(true).default_size(380.0).frame(panel_frame).show_collapsible(ui, &mut chat_open, |ui| self.chat_panel(ui)).map(|r| r.response.rect);
         if !chat_open { self.chat.open = false }
 
         let mut term_open = self.term_open;
-        let term = egui::Panel::bottom("terminal").resizable(true).default_size(220.0).show_collapsible(ui, &mut term_open, |ui| {
+        let term = egui::Panel::bottom("terminal").resizable(true).default_size(220.0).frame(panel_frame).show_collapsible(ui, &mut term_open, |ui| {
             let mut close = None;
             parts::header(ui, ph::TERMINAL_WINDOW, "Terminal", |ui| {
                 close = Some(parts::icon_button(ui, ph::X, "Ocultar el panel (Ctrl+J)"));
@@ -3130,7 +3185,7 @@ impl eframe::App for App {
         // Un clic en un panel también dice dónde está el teclado, para que F6 siga desde ahí.
         let pressed_in = |r: Option<egui::Rect>| r.is_some_and(|r| ui.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| r.contains(p))));
         if pressed_in(term.as_ref().map(|t| t.response.rect)) { self.zone = Some(Zone::Terminal) }
-        if pressed_in(side_rect) { self.zone = Some(Zone::Side) }
+        if pressed_in(side_rect) || pressed_in(rail_rect) { self.zone = Some(Zone::Side) }
         if pressed_in(chat_rect) { self.zone = Some(Zone::Chat) }
         if !term_open { self.term_open = false }
 
@@ -3143,7 +3198,8 @@ impl eframe::App for App {
             line_height: look.editor_size * look.line_height,
             numbers: look.line_numbers,
         };
-        egui::CentralPanel::default().frame(egui::Frame::central_panel(ui.style()).fill(editor_fill)).show(ui, |ui| {
+        let central = if cards { card(editor_fill) } else { egui::Frame::central_panel(ui.style()).fill(editor_fill) };
+        egui::CentralPanel::default().frame(central).show(ui, |ui| {
             if self.settings_open {
                 egui::ScrollArea::vertical().id_salt("ajustes").auto_shrink(false).show(ui, |ui| self.settings_ui(ui));
                 return;

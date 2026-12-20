@@ -295,6 +295,42 @@ pub fn bell_list(ctx: &egui::Context, t: &mut Toasts, open: &mut bool, bell: Opt
     }
 }
 
+/// Botón de la barra de iconos vertical: el icono solo, con una raya de acento al lado si su panel está abierto.
+pub fn rail_button(ui: &mut egui::Ui, icon: &str, tip: &str, selected: bool) -> Response {
+    let size = Vec2::splat(ui.available_width().max(28.0));
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(size.x, size.x * 0.95), Sense::click());
+    focus_ring(ui, &r, rect);
+    let t = hover_t(ui, r.id, r.hovered());
+    let on = ui.ctx().animate_bool_with_time(r.id.with("sel"), selected, ui.style().animation_time);
+    if t > 0.0 {
+        ui.painter().rect_filled(rect.shrink(2.0), 6.0, hover_fill(ui).gamma_multiply(t));
+    }
+    if on > 0.0 {
+        let bar = Rect::from_center_size(egui::pos2(rect.left() + 1.0, rect.center().y), Vec2::new(2.5, rect.height() * 0.6 * on));
+        ui.painter().rect_filled(bar, 1.0, accent(ui));
+    }
+    let color = mix(ui.visuals().weak_text_color(), accent(ui), on).lerp_to_gamma(ui.visuals().text_color(), t * (1.0 - on));
+    let font = FontId::proportional(ui.style().text_styles[&egui::TextStyle::Body].size * 1.35);
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, font, color);
+    r.on_hover_text(tip)
+}
+
+/// Caja de búsqueda dibujada en `rect` de la barra de menús: parece un campo y abre la paleta al pulsarla.
+pub fn search_box(ui: &mut egui::Ui, rect: Rect, hint: &str, keys: &str) -> Response {
+    let r = ui.interact(rect, Id::unique("caja-busqueda"), Sense::click());
+    focus_ring(ui, &r, rect);
+    let t = hover_t(ui, r.id, r.hovered());
+    let v = ui.visuals();
+    let stroke = Stroke::new(1.0, mix(v.widgets.noninteractive.bg_stroke.color, accent(ui), t));
+    ui.painter().rect(rect, 6.0, v.extreme_bg_color, stroke, egui::StrokeKind::Inside);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let y = rect.center().y;
+    ui.painter().text(egui::pos2(rect.left() + 10.0, y), egui::Align2::LEFT_CENTER, format!("{}  {hint}", ph::MAGNIFYING_GLASS), font.clone(), v.weak_text_color());
+    let small = FontId::proportional(font.size * 0.85);
+    ui.painter().text(egui::pos2(rect.right() - 10.0, y), egui::Align2::RIGHT_CENTER, keys, small, v.weak_text_color());
+    r.on_hover_text("Paleta de comandos: todas las órdenes de Forja")
+}
+
 /// Un atajo dibujado como teclas: cada parte de «Ctrl+Mayús+P» en su tecla con canto inferior.
 pub fn keycap(ui: &mut egui::Ui, keys: &str) {
     let v = ui.visuals().clone();

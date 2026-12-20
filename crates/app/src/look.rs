@@ -319,6 +319,10 @@ pub fn page(ui: &mut egui::Ui, p: &mut Page, s: &mut Settings) -> bool {
                         pick(ui, &mut d.chat, &sides[..2]);
                     });
                     ui.checkbox(&mut d.status_bar, "Barra de estado");
+                    let (mut cards, mut rail) = (d.cards(), d.rail());
+                    ui.checkbox(&mut cards, "Paneles como tarjetas").on_hover_text("Esquinas redondeadas y un poco de separación entre paneles");
+                    ui.checkbox(&mut rail, "Barra de iconos vertical").on_hover_text("En lugar de las pestañas arriba de la barra lateral");
+                    (d.cards, d.rail) = (Some(cards), Some(rail));
                     ui.checkbox(&mut d.line_numbers, "Números de línea");
                 });
                 section(&mut c[1], "Densidad y forma", |ui| {
@@ -455,8 +459,21 @@ fn preview(painter: &egui::Painter, rect: egui::Rect, l: &Look, dark: bool) {
         painter.rect_filled(st, CornerRadius { nw: 0, ne: 0, sw: r.sw, se: r.se }, rgb(c.bars));
         txt(st.min + Vec2::new(8.0, 4.0), "main   Errores: 1   Línea 10", &ui_font, c.dim);
     }
-    // Barra lateral y chat donde digan los ajustes.
+    // Barra lateral y chat donde digan los ajustes; con tarjetas, separados y redondeados sobre el color de las barras.
     let (mut left, mut right) = (body.left(), body.right());
+    let (cards, gap) = (l.cards(), if l.cards() { 3.0 } else { 0.0 });
+    if cards {
+        painter.rect_filled(body, 0.0, rgb(c.bars));
+    }
+    if l.rail() && l.explorer != Side::Hidden {
+        let w = 16.0;
+        let x = if l.explorer == Side::Left { left } else { right - w };
+        for i in 0..4 {
+            let dot = egui::Rect::from_center_size(egui::pos2(x + w / 2.0, body.top() + 12.0 + i as f32 * 14.0), Vec2::splat(6.0));
+            painter.rect_filled(dot, 1.5, rgb(if i == 0 { c.accent } else { c.dim }));
+        }
+        if l.explorer == Side::Left { left += w } else { right -= w }
+    }
     let mut panel = |side: Side, w: f32, title: &str, lines: &[&str]| {
         let x = match side {
             Side::Left => {
@@ -469,9 +486,13 @@ fn preview(painter: &egui::Painter, rect: egui::Rect, l: &Look, dark: bool) {
             }
             Side::Hidden => return,
         };
-        let pr = egui::Rect::from_min_size(egui::pos2(x, body.top()), Vec2::new(w, body.height()));
-        painter.rect_filled(pr, 0.0, rgb(c.panel));
-        painter.vline(if side == Side::Left { pr.right() } else { pr.left() }, pr.y_range(), Stroke::new(l.borders, rgb(c.line)));
+        let pr = egui::Rect::from_min_size(egui::pos2(x, body.top()), Vec2::new(w, body.height())).shrink(gap);
+        if cards {
+            painter.rect_filled(pr, 6.0, rgb(c.panel));
+        } else {
+            painter.rect_filled(pr, 0.0, rgb(c.panel));
+            painter.vline(if side == Side::Left { pr.right() } else { pr.left() }, pr.y_range(), Stroke::new(l.borders, rgb(c.line)));
+        }
         txt(pr.min + Vec2::new(6.0, 6.0), title, &ui_font, c.text);
         for (i, s) in lines.iter().enumerate() {
             txt(pr.min + Vec2::new(6.0, 10.0 + (i + 1) as f32 * l.ui_size * scale * 1.5), s, &ui_font, c.dim);
@@ -479,6 +500,9 @@ fn preview(painter: &egui::Painter, rect: egui::Rect, l: &Look, dark: bool) {
     };
     panel(l.explorer, 96.0, "PRUEBA", &["lib", "main.dart", "pubspec.yaml"]);
     panel(l.chat, 104.0, "Chat", &["¿Por qué falla", "la línea 10?"]);
+    if cards {
+        painter.rect_filled(egui::Rect::from_min_max(egui::pos2(left, body.top()), egui::pos2(right, body.bottom())).shrink(gap), 6.0, rgb(c.editor));
+    }
     // Pestaña y código.
     let tab = egui::Rect::from_min_size(egui::pos2(left + 6.0, body.top() + 4.0), Vec2::new(70.0, l.ui_size * scale + 8.0));
     painter.rect_filled(tab, CornerRadius { nw: r.nw.min(4), ne: r.ne.min(4), sw: 0, se: 0 }, rgb(c.selection));

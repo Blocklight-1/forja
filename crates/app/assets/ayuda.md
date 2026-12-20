@@ -185,6 +185,8 @@ Ajustes › Apariencia (`Ctrl+,`):
 - **Diseños**: 7. Mezcla (el de serie), 1. Clásico, 2. Minimal y 3. Foco, cada uno con modo claro y oscuro. Puedes partir de uno, cambiar lo que quieras y guardarlo como diseño propio.
 - Se puede cambiar: modo (claro, oscuro o el de Windows), colores, tema de colores del código, fuentes de la interfaz y del editor (las de Forja o cualquiera instalada en Windows), tamaños, alto de línea, zoom, lado del explorador y del chat, barra de estado, números de línea, densidad, esquinas, bordes y velocidad de las animaciones («Sin animación» incluida).
 - Todo se ve en la vista previa antes de aplicarlo.
+- **Paneles como tarjetas** (esquinas redondeadas y separación) y **barra de iconos vertical** en el borde del lateral: de serie en el diseño 7; se quitan en Distribución. En la barra de iconos, un clic en el icono abierto cierra el lateral y el engranaje de abajo abre los ajustes.
+- En la barra de menús: una **caja de búsqueda** en el centro que abre la paleta de comandos y, a la derecha, tres botones para mostrar u ocultar el lateral, el panel de abajo y el chat (en color si están a la vista).
 - La ventana se abre donde se cerró: mismo monitor, posición, tamaño y si estaba maximizada.
 
 ## Teclado y accesibilidad

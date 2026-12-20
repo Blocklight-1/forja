@@ -63,6 +63,20 @@ pub struct Look {
     pub borders: f32,
     /// Animaciones: 0 sin animación, 1 rápidas, 2 normales, 3 suaves.
     pub motion: u8,
+    /// Paneles como tarjetas redondeadas y separadas. `None` (ajustes de antes de existir): solo en el diseño 7.
+    pub cards: Option<bool>,
+    /// Barra de iconos vertical en lugar de pestañas arriba del lateral. `None`: como `cards`.
+    pub rail: Option<bool>,
+}
+
+impl Look {
+    pub fn cards(&self) -> bool {
+        self.cards.unwrap_or(self.name.starts_with("7."))
+    }
+
+    pub fn rail(&self) -> bool {
+        self.rail.unwrap_or(self.name.starts_with("7."))
+    }
 }
 
 impl Default for Look {
@@ -105,6 +119,8 @@ fn look(name: &str, light: Colors, dark: Colors, syntax: (&str, &str), fonts: (&
         corners,
         borders: 1.0,
         motion: 2,
+        cards: Some(name.starts_with("7.")),
+        rail: Some(name.starts_with("7.")),
     }
 }
 
@@ -385,6 +401,11 @@ mod tests {
         // Un archivo de una versión anterior, con campos de menos, sigue cargando.
         let old: Settings = serde_json::from_str(r#"{"mode":"Dark","look":{"name":"x"}}"#).unwrap();
         assert_eq!((old.mode, old.look.zoom, old.look.motion), (Mode::Dark, 1.0, 2));
+        // Tarjetas y barra de iconos: de serie solo en el 7, también en ajustes guardados antes de que existieran.
+        let b = builtin();
+        assert!(b[0].cards() && b[0].rail() && !b[1].cards() && !b[3].rail());
+        let old: Settings = serde_json::from_str(r#"{"look":{"name":"1. Clásico"}}"#).unwrap();
+        assert!(!old.look.cards() && !old.look.rail());
         let mut s = Settings::default();
         s.providers.push(Provider { name: "P".into(), kind: Kind::OpenAi, base_url: String::new(), models: vec![], context: [("m".into(), 32_000)].into() });
         assert_eq!((s.context_of("P", "m"), s.context_of("P", "otro")), (32_000, DEFAULT_CONTEXT));
