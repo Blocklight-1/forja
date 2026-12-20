@@ -211,6 +211,94 @@ Ajustes › Apariencia (`Ctrl+,`):
 - **Permisos**: una extensión solo puede leer o escribir archivos de la carpeta abierta, descargar de internet o lanzar programas si lo pide y tú lo apruebas. Al instalarla, Forja pregunta; luego se cambian con las casillas de cada permiso en Ajustes › Extensiones. Los programas se lanzan en la terminal de Forja, a la vista, y no en modo restringido.
 - En la carpeta `ejemplos\mayusculas` del código de Forja hay una extensión de ejemplo (pasa la selección a mayúsculas) con su `.wat`, el texto de WebAssembly, para ver cómo se hace una.
 
+## Crear una extensión
+
+Hay dos clases de extensión, y una misma puede llevar las dos cosas:
+
+- **De datos, como las de VS Code**: temas de color, snippets y gramáticas. No llevan código. Se declaran en un `package.json` con `contributes.themes`, `contributes.snippets`, `contributes.grammars` y `contributes.languages`, igual que en VS Code; un .vsix de un tema o de un lenguaje ya sirve tal cual.
+- **Con código (WebAssembly)**: añaden órdenes que trabajan con el archivo abierto. Son las de este apartado.
+
+**Qué hace falta**
+
+- Un lenguaje que compile a WebAssembly (`.wasm`), el formato estándar del W3C que ejecutan los navegadores. Con **Rust** está probado (`rustup target add wasm32-unknown-unknown`); también sirven C o C++ (clang con `--target=wasm32`), Zig, TinyGo o AssemblyScript. Para algo muy pequeño se puede escribir a mano en `.wat`, el texto de WebAssembly.
+- Una carpeta con dos archivos: `forja.json` y el `.wasm`.
+
+**forja.json**
+
+```json
+{
+  "title": "Contar",
+  "wasm": "contar.wasm",
+  "commands": [{"id": "contar", "title": "Contar líneas, palabras y caracteres"}],
+  "permissions": []
+}
+```
+
+- `title`: el nombre que se ve en el menú Extensiones y en la paleta.
+- `wasm`: el archivo `.wasm`, relativo a la carpeta.
+- `commands`: cada orden con un `id` (lo recibe la extensión) y un `title` (lo que se ve).
+- `permissions`: los que necesite de `"disco"`, `"red"` y `"procesos"`. Sin ellos, las funciones de esos grupos devuelven -1.
+
+**Qué tiene que tener el .wasm**
+
+- Exportar su memoria como `memory` (Rust y C lo hacen solos) y una función `run()` sin parámetros. Forja llama a `run` cada vez que se elige una de sus órdenes; dentro, `command` dice cuál.
+- Puede usar estas funciones, que Forja da en el módulo `forja` (todos los números son `i32`; los textos van en UTF-8 dentro de la memoria de la extensión):
+
+| Función | Qué hace |
+|---|---|
+| `command(ptr, cap) -> largo` | El `id` de la orden elegida |
+| `text(ptr, cap) -> largo` | Todo el texto del archivo abierto |
+| `selection(ptr, cap) -> largo` | El texto seleccionado |
+| `set_text(ptr, largo)` | Sustituye todo el texto |
+| `set_selection(ptr, largo)` | Sustituye lo seleccionado |
+| `notify(ptr, largo)` | Muestra un aviso (y queda en la campana) |
+| `read_file(ruta, largo, ptr, cap) -> largo` | Lee un archivo de la carpeta abierta (permiso `disco`) |
+| `write_file(ruta, largo, datos, largo) -> 0` | Escribe un archivo de la carpeta abierta (permiso `disco`) |
+| `run(ptr, largo) -> 0` | Ejecuta una orden en la terminal de Forja, a la vista (permiso `procesos`) |
+| `http_get(url, largo, ptr, cap) -> largo` | Descarga una dirección http(s) (permiso `red`, 20 s como mucho) |
+
+- Las que devuelven datos los copian en `ptr` (como mucho `cap` bytes) y devuelven el largo **entero**: si es mayor que `cap`, no cabía; se vuelve a llamar con un búfer de ese tamaño. -1 es «sin permiso» y -2 «falló» (no existe, ruta fuera de la carpeta…).
+- Las rutas son relativas a la carpeta abierta y no pueden salirse de ella (`..` o `C:\` dan -2).
+
+**Ejemplo en Rust** (está entero en `ejemplos\contar` del código de Forja):
+
+```rust
+#[link(wasm_import_module = "forja")]
+unsafe extern "C" {
+    fn text(ptr: *mut u8, cap: i32) -> i32;
+    fn notify(ptr: *const u8, len: i32);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn run() {
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut n = unsafe { text(buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
+    if n > buf.len() {
+        buf.resize(n, 0);
+        n = unsafe { text(buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
+    }
+    let t = String::from_utf8_lossy(&buf[..n.min(buf.len())]);
+    let msg = format!("{} líneas, {} palabras", t.lines().count(), t.split_whitespace().count());
+    unsafe { notify(msg.as_ptr(), msg.len() as i32) }
+}
+```
+
+Su `Cargo.toml` lleva `crate-type = ["cdylib"]` en `[lib]`. Se compila con `cargo build --release --target wasm32-unknown-unknown` y el resultado, `target\wasm32-unknown-unknown\release\contar.wasm`, se copia junto a `forja.json`.
+
+**Probarla**
+
+1. Ajustes › Extensiones › **Instalar desde una carpeta…** y elige la carpeta (o un .zip con los dos archivos).
+2. Si pide permisos, Forja pregunta. Luego se cambian con las casillas de Ajustes › Extensiones.
+3. Abre un archivo y elige la orden en el menú **Extensiones** o en la paleta (`Ctrl+Mayús+P`).
+4. Al cambiar el código, vuelve a compilar e instala otra vez: la nueva versión sustituye a la anterior.
+
+**Límites**
+
+- Cada orden corre aparte: Forja no se congela mientras trabaja. Si pasa de unos 2 000 millones de instrucciones, se para y avisa.
+- Los cambios en el texto se aplican al acabar la orden, como un solo paso que se deshace con `Ctrl+Z`. Si el texto cambió mientras trabajaba, no se aplican (para no pisar lo que escribiste).
+- En modo restringido, las órdenes de `run` no se lanzan.
+- Si algo falla, el error sale en rojo en los avisos y en la campana.
+
 ## Teclado y accesibilidad
 
 - **Alt** sola lleva el teclado a la barra de menús; luego ← y → cambian de menú, Intro lo abre y Esc vuelve al botón.

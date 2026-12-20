@@ -209,6 +209,17 @@ mod tests {
         assert_eq!(out.notes, ["Selección en mayúsculas"]);
     }
 
+    /// La extensión de ejemplo en Rust (ejemplos/contar), ya compilada a .wasm: lo que hará quien siga la guía.
+    #[test]
+    fn rust_example_extension() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ejemplos/contar");
+        let m = manifest(&dir).unwrap().unwrap();
+        let mut j = job(&[]);
+        j.text = "uno dos\ntres ñ\n".into();
+        let out = run(&fs::read(&m.wasm).unwrap(), j);
+        assert_eq!((out.error, out.notes), (None, vec!["2 líneas, 4 palabras, 15 caracteres".to_owned()]));
+    }
+
     #[test]
     fn permissions_and_limits() {
         // Intenta leer un archivo y lanzar un programa: sin permisos, -1; avisa con lo que le han devuelto.

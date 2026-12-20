@@ -1,0 +1,19 @@
+# Extensión de ejemplo para Forja escrita en Rust. Se compila con:
+#   rustup target add wasm32-unknown-unknown      (una vez)
+#   cargo build --release --target wasm32-unknown-unknown
+# y se copia target/wasm32-unknown-unknown/release/contar.wasm junto a forja.json.
+[package]
+name = "contar"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+
+# Proyecto aparte, no del espacio de trabajo de Forja.
+[workspace]

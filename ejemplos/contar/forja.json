@@ -1,0 +1,6 @@
+{
+  "title": "Contar",
+  "wasm": "contar.wasm",
+  "commands": [{"id": "contar", "title": "Contar líneas, palabras y caracteres"}],
+  "permissions": []
+}
