@@ -146,7 +146,11 @@ Orden: por uso diario (lo de cada minuto primero; los trabajos grandes al final)
 6. **Quejas de VS Code**: cerrar sin preguntar guardando copia de lo no guardado (hot exit); prueba automática de uso largo para fugas de memoria; terminal de verdad con el pseudoconsola de Windows (ConPTY: colores y programas interactivos).
 7. **Ajustes**: buscador en Ajustes; atajos configurables (Ajustes › Atajos); aviso discreto de versión nueva en la campana, desactivado de serie.
 
-Descartado por ahora: depurador (DAP). Pendiente de decidir: modo portátil (se explicó; falta la respuesta).
+8. **Modo portátil (opcional)**: solo si junto a `forja.exe` hay una carpeta `portable`, los ajustes, las conversaciones y las extensiones van ahí en lugar de `%APPDATA%\forja`. Sin esa carpeta, todo sigue igual. Las API keys siguen en el Administrador de credenciales de cada equipo.
+
+Descartado por ahora: depurador (DAP).
+
+Contemplado, sin decidir: **cuenta de GitHub dentro de Forja** para publicar repositorios (ver el análisis más abajo, en Notas).
 
 Descartado: menús dentro de la barra de título (ventana sin marco); desarrollo remoto.
 
@@ -164,6 +168,8 @@ Cada hito acaba con una medición de RAM (memoria privada, ventana maximizada co
 | 10 | 37,5 MB con un archivo pequeño (el editor anterior, 37,7). Con uno de 100 000 líneas: 39–41 MB, se abre en menos de 1,5 s y en reposo gasta un tic de CPU cada 10 s; el anterior tardaba más de 4 s en abrirlo, gastaba 640 MB, 1,5 s de CPU cada 10 s en reposo y ~130 ms por AvPág (ahora ~35 ms, lo mismo que un frame vacío de egui en este equipo) |
 
 ## Notas
+
+- **Cuenta de GitHub (contemplado el 21-12-2026, sin decidir).** Subir cambios (push) a GitHub ya funciona sin nada nuevo: Git para Windows trae Git Credential Manager, que pide el inicio de sesión en el navegador la primera vez y guarda el permiso en el Administrador de credenciales. Lo que falta es lo que necesita la API de GitHub: **crear el repositorio en GitHub** desde Forja («Publicar en GitHub»: crea el repo, añade el remoto y hace push) y **clonar uno de tus repos** de una lista. Cómo: iniciar sesión con el flujo de dispositivo de GitHub (Forja enseña un código, se escribe en github.com/login/device y GitHub da un token), guardado en el Administrador de credenciales como las API keys; para ese flujo hace falta registrar una «OAuth App» de Forja en GitHub (gratis, la registra el usuario una vez) o, más simple, pegar un token personal. Coste: unas 200–300 líneas, 0 MB de RAM y 0 MB de exe (reqwest y el Administrador de credenciales ya están dentro). Conclusión: merece la pena si se quiere publicar o clonar sin salir de Forja; si solo se suben cambios a repos que ya existen, no hace falta nada.
 
 - Cada crate añade sus dependencias con `cargo add` al llegar a su hito; los crates vacíos son la estructura prevista.
 - Se compila con el Rust de `..\_rust` usando `compilar.ps1`.
