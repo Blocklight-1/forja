@@ -198,7 +198,7 @@ Ajustes › Apariencia (`Ctrl+,`):
 
 ## Extensiones
 
-- Ajustes › Extensiones: **Instalar desde un archivo…** (.wasm, .zip o .vsix) o **desde una carpeta…**. Descárgala donde quieras: Forja guarda su propia copia en `%APPDATA%\forja\extensiones`, así que después puedes borrar o mover el original.
+- Ajustes › Extensiones: **Instalar desde un archivo…** (.wasm, .zip o .vsix) o **desde una carpeta…**. Descárgala donde quieras: Forja guarda su propia copia en `%APPDATA%\forja\extensiones`, así que después puedes borrar o mover el original. Los .zip y .vsix se descomprimen al instalarlos; si el archivo está dañado no se instala y, si ya había una versión, se queda la que estaba.
 - La casilla de cada una la activa o desactiva; la papelera la quita (solo borra la copia de Forja).
 - Por ahora Forja solo las instala y las gestiona; lo que hacen llega en las próximas versiones.
 

@@ -403,17 +403,68 @@ pub mod ext {
         Ok(())
     }
 
-    /// Copia un archivo (.wasm, .zip, .vsix…) o una carpeta a `base`. Devuelve el nombre con que queda instalada.
-    // shortcut: los .zip y .vsix se guardan sin descomprimir; abrirlos llega con la parte de temas de VS Code.
+    fn u16_at(b: &[u8], i: usize) -> Option<usize> {
+        Some(u16::from_le_bytes(b.get(i..i + 2)?.try_into().ok()?) as usize)
+    }
+
+    fn u32_at(b: &[u8], i: usize) -> Option<usize> {
+        Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?) as usize)
+    }
+
+    /// Las entradas de un .zip (también .vsix): (ruta relativa, contenido). Sin carpetas ni rutas que se salgan.
+    // shortcut: sin ZIP64 ni cifrado (archivos de más de 4 GB o con contraseña); una extensión no los usa.
+    pub fn unzip(b: &[u8]) -> io::Result<Vec<(PathBuf, Vec<u8>)>> {
+        let bad = || io::Error::other("no es un .zip válido");
+        // Fin del directorio central: firma PK\x05\x06, buscando desde el final (detrás puede ir un comentario).
+        let end = (0..b.len().saturating_sub(21)).rev().find(|&i| b[i..].starts_with(b"PK\x05\x06")).ok_or_else(bad)?;
+        let (count, mut at) = (u16_at(b, end + 10).ok_or_else(bad)?, u32_at(b, end + 16).ok_or_else(bad)?);
+        let mut out = Vec::new();
+        for _ in 0..count {
+            if !b.get(at..).is_some_and(|r| r.starts_with(b"PK\x01\x02")) {
+                return Err(bad());
+            }
+            let f = |o| u16_at(b, at + o).ok_or_else(bad);
+            let (method, size, raw) = (f(10)?, u32_at(b, at + 20).ok_or_else(bad)?, u32_at(b, at + 24).ok_or_else(bad)?);
+            let (n, extra, comment, local) = (f(28)?, f(30)?, f(32)?, u32_at(b, at + 42).ok_or_else(bad)?);
+            let name = String::from_utf8_lossy(b.get(at + 46..at + 46 + n).ok_or_else(bad)?).replace('\\', "/");
+            at += 46 + n + extra + comment;
+            let rel = PathBuf::from(&name);
+            // Nada de rutas absolutas ni «..»: una extensión no puede escribir fuera de su carpeta.
+            if name.ends_with('/') || !rel.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+                continue;
+            }
+            let start = local + 30 + u16_at(b, local + 26).ok_or_else(bad)? + u16_at(b, local + 28).ok_or_else(bad)?;
+            let data = b.get(start..start + size).ok_or_else(bad)?;
+            let data = match method {
+                0 => data.to_vec(),
+                8 => miniz_oxide::inflate::decompress_to_vec_with_limit(data, raw).map_err(|_| bad())?,
+                _ => return Err(io::Error::other(format!("{name}: compresión no admitida"))),
+            };
+            out.push((rel, data));
+        }
+        Ok(out)
+    }
+
+    /// Copia un archivo (.wasm…) o una carpeta a `base`, o descomprime allí un .zip o .vsix. Devuelve el nombre con
+    /// que queda instalada.
     pub fn install(base: &Path, src: &Path) -> io::Result<String> {
         let stem = if src.is_dir() { src.file_name() } else { src.file_stem() };
         let name = stem.map(|s| s.to_string_lossy().into_owned()).filter(|n| !n.is_empty()).ok_or_else(|| io::Error::other("ruta sin nombre"))?;
         let dest = base.join(&name);
+        let zipped = src.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("vsix"));
+        // Se lee entero antes de tocar nada: un .zip roto ni deja una extensión a medias ni borra la versión anterior.
+        let files = if zipped { unzip(&fs::read(src)?)? } else { Vec::new() };
         if dest.exists() {
             fs::remove_dir_all(&dest)?; // reinstalar sustituye la versión anterior
         }
         if src.is_dir() {
             copy_dir(src, &dest)?;
+        } else if zipped {
+            for (rel, data) in files {
+                let p = dest.join(rel);
+                fs::create_dir_all(p.parent().unwrap_or(&dest))?;
+                fs::write(p, data)?;
+            }
         } else {
             fs::create_dir_all(&dest)?;
             fs::copy(src, dest.join(src.file_name().unwrap_or_default()))?;
@@ -429,6 +480,17 @@ pub mod ext {
     mod tests {
         use super::*;
 
+        /// Con un .zip o .vsix de verdad: `FORJA_ZIP=<archivo> cargo test -p forja-config -- --ignored`.
+        #[test]
+        #[ignore]
+        fn real_zip() {
+            let src = PathBuf::from(std::env::var("FORJA_ZIP").expect("falta FORJA_ZIP"));
+            let files = unzip(&fs::read(&src).unwrap()).unwrap();
+            let bytes: usize = files.iter().map(|f| f.1.len()).sum();
+            eprintln!("{} archivos, {bytes} bytes", files.len());
+            assert!(!files.is_empty() && files.iter().any(|f| f.0.ends_with("package.json")));
+        }
+
         #[test]
         fn install_list_remove() {
             let tmp = std::env::temp_dir().join("forja_test_ext");
@@ -442,6 +504,49 @@ pub mod ext {
             assert_eq!(install(&base, &src.join("hola.wasm")).unwrap(), "hola", "reinstalar no falla");
             assert!(base.join("tema/themes/a.json").is_file() && base.join("hola/hola.wasm").is_file());
             assert_eq!(list(&base), ["hola", "tema"]);
+            // Un .vsix es un .zip: una entrada guardada, otra comprimida y una que intenta salirse de la carpeta.
+            let mut zip = Vec::new();
+            let mut central = Vec::new();
+            let entries: [(&str, u16, Vec<u8>, usize); 3] = [
+                ("extension/package.json", 0, b"{}".to_vec(), 2),
+                ("extension/themes/t.json", 8, miniz_oxide::deflate::compress_to_vec(b"tema tema tema", 6), 14),
+                ("../fuera.txt", 0, b"no".to_vec(), 2),
+            ];
+            for (name, method, data, raw) in &entries {
+                let local = zip.len() as u32;
+                zip.extend(b"PK\x03\x04");
+                zip.extend([0u8; 22]);
+                zip.extend((name.len() as u16).to_le_bytes());
+                zip.extend([0u8; 2]);
+                zip.extend(name.as_bytes());
+                zip.extend(data);
+                central.extend(b"PK\x01\x02");
+                central.extend([0u8; 6]);
+                central.extend(method.to_le_bytes());
+                central.extend([0u8; 8]);
+                central.extend((data.len() as u32).to_le_bytes());
+                central.extend((*raw as u32).to_le_bytes());
+                central.extend((name.len() as u16).to_le_bytes());
+                central.extend([0u8; 12]);
+                central.extend(local.to_le_bytes());
+                central.extend(name.as_bytes());
+            }
+            let cd = zip.len() as u32;
+            zip.extend(&central);
+            zip.extend(b"PK\x05\x06");
+            zip.extend([0u8; 6]);
+            zip.extend(3u16.to_le_bytes());
+            zip.extend((central.len() as u32).to_le_bytes());
+            zip.extend(cd.to_le_bytes());
+            zip.extend([0u8; 2]);
+            fs::write(src.join("tema.vsix"), &zip).unwrap();
+            assert_eq!(install(&base, &src.join("tema.vsix")).unwrap(), "tema");
+            assert_eq!(fs::read_to_string(base.join("tema/extension/themes/t.json")).unwrap(), "tema tema tema");
+            assert!(!base.join("fuera.txt").exists() && !base.join("tema/extension/fuera.txt").exists(), "no sale de su carpeta");
+            fs::write(src.join("roto.zip"), b"PK no").unwrap();
+            fs::copy(src.join("roto.zip"), src.join("tema.zip")).unwrap();
+            assert!(install(&base, &src.join("roto.zip")).is_err() && install(&base, &src.join("tema.zip")).is_err());
+            assert!(base.join("tema/extension/package.json").is_file(), "un .zip roto no borra la versión instalada");
             remove(&base, "hola").unwrap();
             assert_eq!(list(&base), ["tema"]);
             fs::remove_dir_all(&tmp).unwrap();
