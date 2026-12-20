@@ -196,6 +196,12 @@ Ajustes › Apariencia (`Ctrl+,`):
 - En la barra de menús: una **caja de búsqueda** en el centro que abre la paleta de comandos y, a la derecha, tres botones para mostrar u ocultar el lateral, el panel de abajo y el chat (en color si están a la vista).
 - La ventana se abre donde se cerró: mismo monitor, posición, tamaño y si estaba maximizada.
 
+## Extensiones
+
+- Ajustes › Extensiones: **Instalar desde un archivo…** (.wasm, .zip o .vsix) o **desde una carpeta…**. Descárgala donde quieras: Forja guarda su propia copia en `%APPDATA%\forja\extensiones`, así que después puedes borrar o mover el original.
+- La casilla de cada una la activa o desactiva; la papelera la quita (solo borra la copia de Forja).
+- Por ahora Forja solo las instala y las gestiona; lo que hacen llega en las próximas versiones.
+
 ## Teclado y accesibilidad
 
 - **Alt** sola lleva el teclado a la barra de menús; luego ← y → cambian de menú, Intro lo abre y Esc vuelve al botón.

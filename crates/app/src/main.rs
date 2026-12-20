@@ -372,6 +372,7 @@ enum Tab {
 
 enum Page {
     General,
+    Extensions,
     Look(look::Page),
     Models(ModelsPage),
     About,
@@ -2535,6 +2536,59 @@ impl App {
         }
     }
 
+    /// Ajustes › Extensiones: instalar eligiendo un archivo o una carpeta (se copia a la carpeta de Forja), activar y quitar.
+    fn extensions_page(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Extensiones");
+        ui.weak("Elige la extensión donde la hayas descargado: Forja guarda una copia y desde entonces el original ya no hace falta.");
+        ui.add_space(8.0);
+        let base = forja_config::ext::dir();
+        let mut src = None;
+        ui.horizontal(|ui| {
+            if ui.button(format!("{}  Instalar desde un archivo…", ph::FILE_PLUS)).on_hover_text(".wasm, .zip o .vsix").clicked() {
+                src = FileDialog::new().add_filter("Extensión", &["wasm", "zip", "vsix"]).pick_file();
+            }
+            if ui.button(format!("{}  Instalar desde una carpeta…", ph::FOLDER_OPEN)).clicked() {
+                src = FileDialog::new().pick_folder();
+            }
+        });
+        if let Some(src) = src {
+            match forja_config::ext::install(&base, &src) {
+                Ok(name) => self.toasts.add(format!("Extensión instalada: {name}")),
+                Err(e) => self.toasts.error(format!("No se pudo instalar {}: {e}", src.display())),
+            }
+        }
+        ui.add_space(10.0);
+        let list = forja_config::ext::list(&base);
+        if list.is_empty() {
+            ui.weak("No hay ninguna extensión instalada.");
+        }
+        let (mut toggle, mut remove) = (None, None);
+        for name in &list {
+            ui.horizontal(|ui| {
+                let mut on = !self.settings.ext_off.contains(name);
+                if ui.checkbox(&mut on, name).changed() {
+                    toggle = Some(name.clone());
+                }
+                if parts::icon_button(ui, ph::TRASH, "Quitar esta extensión").clicked() {
+                    remove = Some(name.clone());
+                }
+            });
+        }
+        if let Some(n) = toggle {
+            if let Some(i) = self.settings.ext_off.iter().position(|x| *x == n) { self.settings.ext_off.remove(i); } else { self.settings.ext_off.push(n) }
+            let _ = self.settings.save();
+        }
+        if let Some(n) = remove {
+            let ask = MessageDialog::new().set_title("Forja").set_description(format!("¿Quitar la extensión {n}? Se borra la copia de Forja; tu archivo original no se toca.")).set_buttons(MessageButtons::YesNo);
+            if ask.show() == MessageDialogResult::Yes {
+                match forja_config::ext::remove(&base, &n) {
+                    Ok(()) => self.toasts.add(format!("Extensión quitada: {n}")),
+                    Err(e) => self.toasts.error(format!("No se pudo quitar {n}: {e}")),
+                }
+            }
+        }
+    }
+
     /// Ajustes en el centro de la ventana, en lugar del editor.
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         let mut page = self.page.take().unwrap_or_else(|| Page::Look(look::Page::new(&self.settings, ui.visuals().dark_mode)));
@@ -2543,6 +2597,9 @@ impl App {
             ui.add_space(16.0);
             if ui.selectable_label(matches!(page, Page::General), "General").clicked() {
                 page = Page::General;
+            }
+            if ui.selectable_label(matches!(page, Page::Extensions), "Extensiones").clicked() {
+                page = Page::Extensions;
             }
             if ui.selectable_label(matches!(page, Page::Look(_)), "Apariencia").clicked() && !matches!(page, Page::Look(_)) {
                 page = Page::Look(look::Page::new(&self.settings, ui.visuals().dark_mode));
@@ -2584,6 +2641,7 @@ impl App {
                     }
                 }
             }
+            Page::Extensions => self.extensions_page(ui),
             Page::Look(p) => {
                 if look::page(ui, p, &mut self.settings) {
                     look::apply(ui.ctx(), &self.settings);
@@ -2979,6 +3037,7 @@ impl eframe::App for App {
                 });
                 let ajustes = ui.menu_button("Ajustes", |ui| {
                     if item(ui, ph::GEAR, "General", "") { (self.settings_open, self.page) = (true, Some(Page::General)) }
+                    if item(ui, ph::PUZZLE_PIECE, "Extensiones", "") { (self.settings_open, self.page) = (true, Some(Page::Extensions)) }
                     if ui.button(format!("{}  {}", ph::PALETTE, "Apariencia  Ctrl+,")).clicked() { self.exec(Cmd::Look) }
                     if ui.button(format!("{}  {}", ph::KEY, "Modelos y API keys")).clicked() { self.exec(Cmd::Models) }
                     if ui.button(format!("{}  Acerca de y licencias", ph::INFO)).clicked() {

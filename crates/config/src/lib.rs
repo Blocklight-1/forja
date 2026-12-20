@@ -265,6 +265,8 @@ pub struct Settings {
     pub session: Session,
     /// Carpetas de confianza (y todo lo que hay dentro). En las demás, modo restringido.
     pub trusted: Vec<PathBuf>,
+    /// Extensiones instaladas pero desactivadas, por nombre.
+    pub ext_off: Vec<String>,
 }
 
 impl Settings {
@@ -370,6 +372,78 @@ pub mod chats {
             save(&tmp.join(file_name(10, "viejo")), &c).unwrap();
             save(&tmp.join(file_name(20, "nuevo")), &c).unwrap();
             assert_eq!(load(&tmp.join("20 nuevo.json")).unwrap(), c);
+            fs::remove_dir_all(&tmp).unwrap();
+        }
+    }
+}
+
+/// Extensiones instaladas: cada una es una carpeta en `%APPDATA%\forja\extensiones\`, copiada de donde la eligió
+/// el usuario (así sigue funcionando aunque borre o mueva el original).
+pub mod ext {
+    use std::{fs, io, path::{Path, PathBuf}};
+
+    pub fn dir() -> PathBuf {
+        super::dir().join("extensiones")
+    }
+
+    /// Nombres de las extensiones instaladas, en orden alfabético.
+    pub fn list(base: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(base).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        v.sort_by_key(|n| n.to_lowercase());
+        v
+    }
+
+    fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
+        fs::create_dir_all(to)?;
+        for e in fs::read_dir(from)? {
+            let e = e?;
+            let dest = to.join(e.file_name());
+            if e.file_type()?.is_dir() { copy_dir(&e.path(), &dest)? } else { fs::copy(e.path(), dest).map(|_| ())? }
+        }
+        Ok(())
+    }
+
+    /// Copia un archivo (.wasm, .zip, .vsix…) o una carpeta a `base`. Devuelve el nombre con que queda instalada.
+    // shortcut: los .zip y .vsix se guardan sin descomprimir; abrirlos llega con la parte de temas de VS Code.
+    pub fn install(base: &Path, src: &Path) -> io::Result<String> {
+        let stem = if src.is_dir() { src.file_name() } else { src.file_stem() };
+        let name = stem.map(|s| s.to_string_lossy().into_owned()).filter(|n| !n.is_empty()).ok_or_else(|| io::Error::other("ruta sin nombre"))?;
+        let dest = base.join(&name);
+        if dest.exists() {
+            fs::remove_dir_all(&dest)?; // reinstalar sustituye la versión anterior
+        }
+        if src.is_dir() {
+            copy_dir(src, &dest)?;
+        } else {
+            fs::create_dir_all(&dest)?;
+            fs::copy(src, dest.join(src.file_name().unwrap_or_default()))?;
+        }
+        Ok(name)
+    }
+
+    pub fn remove(base: &Path, name: &str) -> io::Result<()> {
+        fs::remove_dir_all(base.join(name))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn install_list_remove() {
+            let tmp = std::env::temp_dir().join("forja_test_ext");
+            let _ = fs::remove_dir_all(&tmp);
+            let (base, src) = (tmp.join("extensiones"), tmp.join("descargas"));
+            fs::create_dir_all(src.join("tema/themes")).unwrap();
+            fs::write(src.join("tema/themes/a.json"), "{}").unwrap();
+            fs::write(src.join("hola.wasm"), "x").unwrap();
+            assert_eq!(install(&base, &src.join("tema")).unwrap(), "tema");
+            assert_eq!(install(&base, &src.join("hola.wasm")).unwrap(), "hola");
+            assert_eq!(install(&base, &src.join("hola.wasm")).unwrap(), "hola", "reinstalar no falla");
+            assert!(base.join("tema/themes/a.json").is_file() && base.join("hola/hola.wasm").is_file());
+            assert_eq!(list(&base), ["hola", "tema"]);
+            remove(&base, "hola").unwrap();
+            assert_eq!(list(&base), ["tema"]);
             fs::remove_dir_all(&tmp).unwrap();
         }
     }

@@ -132,6 +132,7 @@ Orden de trabajo, por uso diario:
    - Las de código se escriben en cualquier lenguaje que compile a **WebAssembly** y corren aisladas con `wasmi` (exe +1–2 MB; 1–5 MB de RAM por extensión cargada; sin extensiones, 0).
    - **Qué pueden tocar**: añadir órdenes a la paleta y a los menús, leer y cambiar el texto abierto y mostrar avisos. Disco, red o procesos solo si la extensión lo declara y el usuario lo aprueba al instalarla.
    - **Instalar**: botón en Ajustes › Extensiones que abre el selector de archivos para elegir la extensión (.zip, .wasm, .vsix o carpeta). Dónde se descarga es cosa del usuario. Forja la copia a `%APPDATA%\forja\extensiones` (así sigue funcionando aunque se borre o mueva el original) y desde ahí se activa o se quita.
+   - Partes, de pocos minutos cada una: **6a** Ajustes › Extensiones (instalar copiando, listar, activar, quitar); **6b** abrir .zip/.vsix al instalar; **6c** temas de color de VS Code (JSON → tema del editor); **6d** gramáticas y snippets de VS Code; **6e** cargar .wasm con `wasmi` y su manifiesto (nombre, órdenes, permisos); **6f** órdenes de la extensión en la paleta y los menús; **6g** leer y cambiar el texto abierto y avisos; **6h** permisos de disco, red y procesos aprobados al instalar.
 
 Descartado: menús dentro de la barra de título (ventana sin marco); desarrollo remoto.
 
