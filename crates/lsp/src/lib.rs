@@ -29,6 +29,8 @@ pub struct Completion {
     pub label: String,
     pub detail: String,
     pub insert: String,
+    /// Huecos para recorrer con Tab (snippets): (número, desde, hasta) en caracteres de `insert`.
+    pub stops: Vec<(u32, usize, usize)>,
 }
 
 pub struct Edit {
@@ -343,7 +345,7 @@ impl Server {
                     let list = items.map(|i| {
                         let label = i["label"].as_str().unwrap_or_default().to_owned();
                         let insert = i["textEdit"]["newText"].as_str().or(i["insertText"].as_str()).unwrap_or(&label).to_owned();
-                        Completion { detail: i["detail"].as_str().unwrap_or_default().to_owned(), insert, label }
+                        Completion { detail: i["detail"].as_str().unwrap_or_default().to_owned(), insert, label, stops: Vec::new() }
                     });
                     events.push(Event::Completion(path, list.collect()));
                 }

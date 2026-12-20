@@ -109,22 +109,39 @@ pub struct Snippet {
     pub prefix: String,
     pub name: String,
     pub body: String,
+    pub stops: Vec<Stop>,
 }
 
-/// El cuerpo de un snippet sin marcas: `${1:texto}` deja «texto», `${1|a,b|}` deja «a», `$1`, `${1}` y las variables
-/// (`$TM_FILENAME`…) desaparecen, y `\$` es un «$».
-// shortcut: sin saltos entre huecos con Tab; el cursor queda al final. Cuando se eche de menos, guardar los huecos.
-fn plain(body: &str) -> String {
-    let (mut out, mut cs) = (String::new(), body.chars().peekable());
+/// Hueco de un snippet: su número (0 = donde acaba) y dónde queda en el texto, en caracteres.
+pub type Stop = (u32, usize, usize);
+
+/// El cuerpo de un snippet sin marcas y sus huecos: `${1:texto}` deja «texto» como hueco 1, `${1|a,b|}` deja «a»,
+/// `$1` y `${1}` repiten lo del hueco 1 (o nada), las variables (`$TM_FILENAME`…) desaparecen y `\$` es un «$».
+fn parse(body: &str) -> (String, Vec<Stop>) {
+    // Primero lo que vale cada hueco con texto, para repetirlo donde solo pone `$1`.
+    let mut defaults = std::collections::HashMap::new();
+    parse_with(body, &mut defaults, true);
+    parse_with(body, &mut defaults, false)
+}
+
+fn parse_with(body: &str, defaults: &mut std::collections::HashMap<u32, String>, learn: bool) -> (String, Vec<Stop>) {
+    let (mut out, mut stops, mut n) = (String::new(), Vec::new(), 0);
+    let mut cs = body.chars().peekable();
+    let push = |out: &mut String, n: &mut usize, t: &str| {
+        out.push_str(t);
+        *n += t.chars().count();
+    };
     while let Some(c) = cs.next() {
         match c {
-            '\\' if matches!(cs.peek(), Some('$' | '}' | '\\')) => out.extend(cs.next()),
-            '$' if cs.peek() == Some(&'{') => {
-                cs.next();
-                while cs.peek().is_some_and(|c| c.is_alphanumeric() || *c == '_') {
-                    cs.next();
+            '\\' if matches!(cs.peek(), Some('$' | '}' | '\\')) => push(&mut out, &mut n, &cs.next().unwrap().to_string()),
+            '$' if cs.peek().is_some_and(|c| *c == '{' || c.is_alphanumeric() || *c == '_') => {
+                let braces = cs.next_if_eq(&'{').is_some();
+                let mut name = String::new();
+                while let Some(c) = cs.next_if(|c| c.is_alphanumeric() || *c == '_') {
+                    name.push(c);
                 }
-                match cs.next() {
+                let (idx, start) = (name.parse::<u32>().ok(), n);
+                match braces.then(|| cs.next()).flatten() {
                     // ${1:por defecto}: lo de dentro, que a su vez puede llevar marcas.
                     Some(':') => {
                         let (mut inner, mut depth) = (String::new(), 0);
@@ -137,25 +154,33 @@ fn plain(body: &str) -> String {
                             }
                             inner.push(c);
                         }
-                        out += &plain(&inner);
+                        let (t, inner_stops) = parse_with(&inner, defaults, learn);
+                        stops.extend(inner_stops.into_iter().map(|(i, a, b)| (i, a + start, b + start)));
+                        if let (Some(i), true) = (idx, learn) {
+                            defaults.entry(i).or_insert_with(|| t.clone());
+                        }
+                        push(&mut out, &mut n, &t);
                     }
                     Some('|') => {
                         let choices: String = cs.by_ref().take_while(|&c| c != '|').collect();
-                        out += choices.split(',').next().unwrap_or("");
+                        push(&mut out, &mut n, choices.split(',').next().unwrap_or(""));
                         cs.next(); // la «}»
                     }
-                    _ => {}
+                    // ${1} o $1: lo mismo que el hueco con ese número.
+                    _ => {
+                        if let Some(t) = idx.and_then(|i| defaults.get(&i)).filter(|_| !learn).cloned() {
+                            push(&mut out, &mut n, &t);
+                        }
+                    }
+                }
+                if let Some(i) = idx {
+                    stops.push((i, start, n));
                 }
             }
-            '$' if cs.peek().is_some_and(|c| c.is_alphanumeric() || *c == '_') => {
-                while cs.peek().is_some_and(|c| c.is_alphanumeric() || *c == '_') {
-                    cs.next();
-                }
-            }
-            _ => out.push(c),
+            c => push(&mut out, &mut n, &c.to_string()),
         }
     }
-    out
+    (out, stops)
 }
 
 fn package(dir: &Path) -> Option<(std::path::PathBuf, Value)> {
@@ -196,14 +221,14 @@ pub fn snippets(dir: &Path) -> Vec<Result<Snippet, String>> {
             v => v.as_str().unwrap_or_default().to_owned(),
         };
         for (name, sn) in v.as_object().into_iter().flatten() {
-            let body = plain(&lines(&sn["body"]));
+            let (body, stops) = parse(&lines(&sn["body"]));
             let prefixes = match &sn["prefix"] {
                 Value::Array(a) => a.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
                 Value::String(p) => vec![p.clone()],
                 _ => Vec::new(),
             };
             for prefix in prefixes {
-                out.push(Ok(Snippet { lang: lang.to_owned(), prefix, name: name.clone(), body: body.clone() }));
+                out.push(Ok(Snippet { lang: lang.to_owned(), prefix, name: name.clone(), body: body.clone(), stops: stops.clone() }));
             }
         }
     }
@@ -451,8 +476,13 @@ mod tests {
 
     #[test]
     fn snippet_bodies_and_files() {
-        assert_eq!(plain("for (${1:i} = 0; $1 < ${2:n}; $1++) {\n\t$0\n}"), "for (i = 0;  < n; ++) {\n\t\n}");
-        assert_eq!(plain("${1|uno,dos|} \\$x ${TM_FILENAME} ${2:a ${3:b}}"), "uno $x  a b");
+        // `$1` repite lo del hueco 1; cada hueco sabe dónde queda.
+        let (t, stops) = parse("for (${1:i} = 0; $1 < ${2:n}; $1++) {\n\t$0\n}");
+        assert_eq!(t, "for (i = 0; i < n; i++) {\n\t\n}");
+        assert_eq!(stops, [(1, 5, 6), (1, 12, 13), (2, 16, 17), (1, 19, 20), (0, 27, 27)]);
+        let (t, stops) = parse("${1|uno,dos|} \\$x ${TM_FILENAME} ${2:a ${3:b}} ñ$0");
+        assert_eq!(t, "uno $x  a b ñ");
+        assert_eq!(stops, [(1, 0, 3), (3, 10, 11), (2, 8, 11), (0, 13, 13)], "en caracteres, no en bytes");
         let tmp = std::env::temp_dir().join("forja_test_snip");
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(tmp.join("snippets")).unwrap();
@@ -461,6 +491,7 @@ mod tests {
         let s: Vec<Snippet> = snippets(&tmp).into_iter().map(Result::unwrap).collect();
         assert_eq!(s.len(), 2, "un snippet por prefijo");
         assert_eq!((s[0].lang.as_str(), s[0].prefix.as_str(), s[0].body.as_str()), ("dart", "cls", "class Nombre {\n\t\n}"));
+        assert_eq!(s[0].stops, [(1, 6, 12), (0, 16, 16)]);
         assert_eq!(languages(&tmp), [("dart".to_owned(), vec!["dart".to_owned()])]);
         fs::remove_dir_all(&tmp).unwrap();
     }

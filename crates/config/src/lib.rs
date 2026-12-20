@@ -567,7 +567,8 @@ fn file() -> PathBuf {
 impl Settings {
     /// Si el archivo falta o está roto, ajustes de fábrica (no se pierde nada: no se sobrescribe hasta guardar).
     pub fn load() -> Settings {
-        fs::read_to_string(file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        // Sin la marca BOM que añaden algunos editores (el Bloc de notas antiguo, PowerShell): si no, no se leía.
+        fs::read_to_string(file()).ok().and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok()).unwrap_or_default()
     }
 
     pub fn save(&self) -> io::Result<()> {

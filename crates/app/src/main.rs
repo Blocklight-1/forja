@@ -183,6 +183,47 @@ fn mtime(path: &Path) -> Option<std::time::SystemTime> {
     fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+/// Huecos de un snippet que se recorren con Tab: grupos (un hueco repetido son varios sitios que se editan a la
+/// vez con varios cursores) en el orden de recorrido, el grupo en que se está y el largo del texto al llegar a él.
+struct SnipRun {
+    path: PathBuf,
+    groups: Vec<Vec<(usize, usize)>>,
+    at: usize,
+    len0: usize,
+}
+
+/// Grupos de huecos en el orden de Tab: 1, 2, 3… y el 0 el último (si no hay 0, el final del snippet). `at` dice
+/// dónde acaba en el documento cada carácter del snippet (tras ajustar la sangría).
+fn stop_groups(stops: &[(u32, usize, usize)], at: impl Fn(usize) -> usize, end: usize) -> Vec<Vec<(usize, usize)>> {
+    let mut ids: Vec<u32> = stops.iter().map(|s| s.0).filter(|&i| i > 0).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.push(0);
+    ids.iter()
+        .map(|&i| {
+            let mut g: Vec<(usize, usize)> = stops.iter().filter(|s| s.0 == i).map(|s| (at(s.1), at(s.2))).collect();
+            g.sort_unstable();
+            if g.is_empty() { vec![(end, end)] } else { g }
+        })
+        .collect()
+}
+
+/// Tras escribir `delta` caracteres en total en el grupo `cur` (repartidos por igual entre sus sitios), mueve los
+/// grupos de después. `false` si no cuadra (se escribió fuera de los huecos): entonces se deja de recorrer.
+fn shift_groups(groups: &mut [Vec<(usize, usize)>], cur: usize, delta: isize) -> bool {
+    let k = groups[cur].len() as isize;
+    if delta % k != 0 {
+        return false;
+    }
+    let (done, rest) = groups.split_at_mut(cur + 1);
+    let mine = &done[cur];
+    for (a, b) in rest.iter_mut().flatten() {
+        let before = mine.iter().filter(|r| r.1 <= *a).count() as isize * (delta / k);
+        (*a, *b) = ((*a as isize + before) as usize, (*b as isize + before) as usize);
+    }
+    true
+}
+
 /// Lista de autocompletado abierta. `start` es dónde empieza la palabra que se completa.
 struct Popup {
     path: PathBuf,
@@ -336,6 +377,8 @@ struct App {
     fwd: Vec<(PathBuf, usize)>,
     /// Devolver el teclado al editor en el próximo frame: al cerrarse, un menú se lo queda para su botón.
     editor_next: bool,
+    /// Snippet recién insertado con huecos: Tab salta al siguiente.
+    snip: Option<SnipRun>,
     /// Snippets de las extensiones, con las extensiones de archivo de su lenguaje.
     snippets: Vec<(Vec<String>, forja_syntax::vscode::Snippet)>,
     /// Extensiones con código (las que traen forja.json), por nombre.
@@ -969,19 +1012,74 @@ impl App {
     fn accept(&mut self, item: usize) {
         let Some(p) = self.popup.take() else { return };
         let Some(d) = self.docs.get_mut(self.active) else { return };
-        let mut insert = p.items[item].insert.clone();
+        let item = &p.items[item];
         // Varias líneas (snippets): las siguientes con la sangría de la línea y los tabuladores como la del archivo.
-        if insert.contains('\n') {
-            let r = &d.text.rope;
-            let indent: String = r.line(r.char_to_line(p.start)).chars().take_while(|c| *c == ' ' || *c == '\t').collect();
-            insert = insert.replace('\t', &forja_core::indent_unit(r)).replace('\n', &format!("\n{indent}"));
+        // `map` dice dónde queda cada carácter del original, para los huecos.
+        let r = &d.text.rope;
+        let indent: String = r.line(r.char_to_line(p.start)).chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+        let unit = forja_core::indent_unit(r);
+        let (mut insert, mut map) = (String::new(), Vec::new());
+        for ch in item.insert.chars() {
+            map.push(insert.chars().count());
+            match ch {
+                '\t' if item.insert.contains('\n') => insert.push_str(&unit),
+                '\n' => {
+                    insert.push('\n');
+                    insert.push_str(&indent);
+                }
+                c => insert.push(c),
+            }
         }
-        let insert = &insert;
+        let n = insert.chars().count();
+        map.push(n);
         let c = d.cursor().max(p.start);
-        d.text.replace(0, vec![(p.start, c, insert.clone())]);
-        let end = p.start + insert.chars().count();
+        d.text.replace(0, vec![(p.start, c, insert)]);
+        let end = p.start + n;
         d.text.select(0, end, end);
         (d.dirty, d.changed) = (true, true);
+        if !item.stops.is_empty() {
+            let groups = stop_groups(&item.stops, |i| p.start + map[i.min(n)], end);
+            self.snip = Some(SnipRun { path: d.path.clone(), groups, at: 0, len0: d.text.len() });
+            self.snip_select();
+        }
+    }
+
+    /// Selecciona los sitios del hueco actual (varios cursores si se repite). Si es el último, se acaba el recorrido.
+    fn snip_select(&mut self) {
+        let Some(s) = &mut self.snip else { return };
+        let Some(d) = self.docs.get_mut(self.active).filter(|d| d.path == s.path) else { return };
+        let sels = s.groups[s.at].iter().map(|&(a, b)| forja_core::Sel::new(a, b)).collect();
+        d.text.set_sels(0, sels);
+        s.len0 = d.text.len();
+        if s.at + 1 == s.groups.len() {
+            self.snip = None;
+        }
+    }
+
+    /// Con huecos pendientes, Tab salta al siguiente y Esc deja de recorrerlos.
+    // shortcut: sin Mayús+Tab para volver atrás; si se echa de menos, guardar también los grupos anteriores.
+    fn snip_keys(&mut self, ctx: &egui::Context) {
+        let Some(s) = &mut self.snip else { return };
+        let doc = self.docs.get(self.active).filter(|d| d.path == s.path);
+        if doc.is_none() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.snip = None;
+            return;
+        }
+        if !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+            return;
+        }
+        let delta = doc.unwrap().text.len() as isize - s.len0 as isize;
+        if shift_groups(&mut s.groups, s.at, delta) {
+            s.at += 1;
+            self.snip_select();
+        } else {
+            // Se escribió fuera de los huecos: el Tab hace lo de siempre.
+            self.snip = None;
+            if let Some(d) = self.docs.get_mut(self.active) {
+                d.text.tab(0);
+                (d.dirty, d.changed) = (true, true);
+            }
+        }
     }
 
     /// Con la lista abierta, flechas/Intro/Tab/Esc son para ella y no llegan al editor.
@@ -2698,7 +2796,7 @@ impl App {
         self.snippets
             .iter()
             .filter(|(exts, _)| exts.contains(&ext))
-            .map(|(_, s)| Completion { label: s.prefix.clone(), detail: format!("{} {}", ph::PUZZLE_PIECE, s.name), insert: s.body.clone() })
+            .map(|(_, s)| Completion { label: s.prefix.clone(), detail: format!("{} {}", ph::PUZZLE_PIECE, s.name), insert: s.body.clone(), stops: s.stops.clone() })
             .collect()
     }
 
@@ -3206,6 +3304,7 @@ impl eframe::App for App {
         self.sync_lsp();
         self.handle_lsp();
         self.popup_keys(ctx);
+        self.snip_keys(ctx);
         // Atajos antes que la paleta: si la abren, se dibuja ya en este frame y no se pierde la primera tecla.
         if self.palette.is_none() && self.modal.is_none() && self.ext_ask.is_none() {
             self.shortcuts(ctx);
@@ -3877,6 +3976,20 @@ mod tests {
     fn finds_the_longest_markdown_block() {
         assert_eq!(longest_block("# Título\n\n| a |\n| b |\n| c |\n\ntexto\n"), 3);
         assert_eq!(longest_block(""), 0);
+    }
+
+    #[test]
+    fn snippet_stops_in_tab_order() {
+        // «for (i = 0; i < n; i++)» con el hueco 1 tres veces, el 2 y el final ($0) en 9.
+        let stops = [(1, 5, 6), (1, 12, 13), (2, 16, 17), (1, 19, 20), (0, 27, 27)];
+        let mut g = stop_groups(&stops, |i| 100 + i, 130);
+        assert_eq!(g, [vec![(105, 106), (112, 113), (119, 120)], vec![(116, 117)], vec![(127, 127)]]);
+        // Se escribe «idx» en el hueco 1: 3 sitios × 2 caracteres más. El 2 tiene dos sitios del 1 delante.
+        assert!(shift_groups(&mut g, 0, 6));
+        assert_eq!(g[1], [(120, 121)]);
+        assert_eq!(g[2], [(133, 133)], "el final tiene los tres delante");
+        assert!(!shift_groups(&mut g, 0, 1), "un carácter suelto no se reparte entre tres: se escribió fuera");
+        assert_eq!(stop_groups(&[(3, 0, 1)], |i| i, 9), [vec![(0, 1)], vec![(9, 9)]], "sin $0, se acaba al final");
     }
 
     #[test]
