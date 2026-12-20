@@ -962,7 +962,7 @@ impl App {
             Some(v) => {
                 for (name, id) in v {
                     if ui.button(format!("{}  flutter run en {name}", ph::PLAY)).clicked() {
-                        self.run(&format!("flutter run ({name})"), &format!("flutter run -d {id}"));
+                        self.task(&format!("flutter run ({name})"), &format!("flutter run -d {id}"));
                     }
                 }
             }
@@ -971,6 +971,20 @@ impl App {
             self.devices = None;
         }
         ui.separator();
+    }
+
+    /// Modo restringido: hay una carpeta abierta en la que aún no se ha dicho que se confía.
+    // shortcut: un archivo suelto (sin carpeta abierta) no tiene modo restringido; si hace falta, mirar su proyecto.
+    fn restricted(&self) -> bool {
+        self.root.as_ref().is_some_and(|r| !self.settings.trusts(r))
+    }
+
+    /// Una tarea del proyecto (npm, gradlew, cargo, flutter…): ejecuta código de la carpeta, así que no en modo restringido.
+    fn task(&mut self, title: &str, cmd: &str) {
+        if self.restricted() {
+            return self.toasts.error("Modo restringido: las tareas del proyecto están bloqueadas hasta que confíes en esta carpeta (aviso de arriba).");
+        }
+        self.run(title, cmd);
     }
 
     fn new_terminal(&mut self) {
@@ -1076,7 +1090,10 @@ impl App {
             let key = forja_agent::key::load(&prov);
             let past = std::mem::take(&mut self.chat.past);
             match forja_agent::Agent::start(&provider, key, root.unwrap_or_else(|| ".".into()), self.settings.permission, past, self.lsp.wake.clone()) {
-                Ok(a) => self.chat.agent = Some(a),
+                Ok(a) => {
+                    a.set_locked(self.restricted());
+                    self.chat.agent = Some(a);
+                }
                 Err(e) => return self.chat.msgs.push((Who::Note, format!("Error: {e}"))),
             }
         }
@@ -1792,7 +1809,7 @@ impl App {
                 self.pulling = true;
             }
             Cmd::Push => self.run("git push", "git push"),
-            Cmd::Task(name, cmd) => self.run(&name, &cmd),
+            Cmd::Task(name, cmd) => self.task(&name, &cmd),
             Cmd::Open(path) => self.open(path),
             // Desde la paleta, «Ir a línea» abre el cuadro para escribir el número.
             Cmd::Line(usize::MAX, _) => self.palette = Some(Palette::new(Mode::Line, String::new())),
@@ -2838,6 +2855,9 @@ impl eframe::App for App {
         }
         self.find_update();
         self.agent_runs();
+        if let Some(a) = &self.chat.agent {
+            a.set_locked(self.restricted());
+        }
         self.chat_events();
         self.sync_lsp();
         self.handle_lsp();
@@ -2954,7 +2974,7 @@ impl eframe::App for App {
                         ui.weak("Abre una carpeta con pubspec.yaml, gradlew, Cargo.toml o package.json");
                     }
                     for (name, cmd) in tasks {
-                        if ui.button(&name).clicked() { self.run(&name, &cmd) }
+                        if ui.button(&name).clicked() { self.task(&name, &cmd) }
                     }
                 });
                 let ajustes = ui.menu_button("Ajustes", |ui| {
@@ -3006,6 +3026,23 @@ impl eframe::App for App {
             });
         });
 
+        if self.restricted() {
+            let mut trust = false;
+            egui::Panel::top("restringido").frame(bar_frame).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(ph::SHIELD_WARNING).color(ui.visuals().warn_fg_color));
+                    ui.label("Modo restringido: en esta carpeta el agente no puede escribir ni ejecutar comandos y las tareas del proyecto están bloqueadas. Los servidores de lenguaje y la terminal funcionan.");
+                    trust = ui.button(format!("{}  Confiar en esta carpeta", ph::SHIELD_CHECK)).on_hover_text("Solo si sabes de dónde viene: sus tareas y scripts podrán ejecutarse").clicked();
+                });
+            });
+            if trust {
+                self.settings.trusted.extend(self.root.clone());
+                if let Err(e) = self.settings.save() {
+                    self.toasts.error(format!("No se pudieron guardar los ajustes: {e}"));
+                }
+                self.toasts.add("Carpeta de confianza: modo restringido desactivado");
+            }
+        }
         let path = self.docs.get(self.active).map(|d| d.path.clone());
         let diags = path.as_ref().and_then(|p| self.lsp.get(p).map(|s| s.diagnostics(p).to_vec())).unwrap_or_default();
         if look.status_bar {

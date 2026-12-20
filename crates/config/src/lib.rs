@@ -64,8 +64,10 @@ pub struct Look {
     /// Animaciones: 0 sin animación, 1 rápidas, 2 normales, 3 suaves.
     pub motion: u8,
     /// Paneles como tarjetas redondeadas y separadas. `None` (ajustes de antes de existir): solo en el diseño 7.
+    #[serde(default)]
     pub cards: Option<bool>,
     /// Barra de iconos vertical en lugar de pestañas arriba del lateral. `None`: como `cards`.
+    #[serde(default)]
     pub rail: Option<bool>,
 }
 
@@ -261,6 +263,16 @@ pub struct Settings {
     pub recent_files: Vec<PathBuf>,
     /// Carpeta y pestañas al cerrar, para reabrirlas.
     pub session: Session,
+    /// Carpetas de confianza (y todo lo que hay dentro). En las demás, modo restringido.
+    pub trusted: Vec<PathBuf>,
+}
+
+impl Settings {
+    /// ¿Está `dir` dentro de una carpeta de confianza? Sin distinguir mayúsculas, como Windows.
+    pub fn trusts(&self, dir: &std::path::Path) -> bool {
+        let low = |p: &std::path::Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+        self.trusted.iter().any(|t| low(dir).starts_with(low(t)))
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Default, Debug)]
@@ -417,6 +429,9 @@ mod tests {
         }
         assert_eq!(r.len(), 3, "sin repetidos");
         assert_eq!(r[..2], [PathBuf::from("c"), PathBuf::from("a")]);
+        let mut s = Settings::default();
+        s.trusted.push("C:\\Dev\\proyecto".into());
+        assert!(s.trusts(std::path::Path::new("c:\\dev\\proyecto\\app")) && !s.trusts(std::path::Path::new("C:\\dev\\proyecto2")));
         assert!(PRESETS.iter().any(|p| p.0 == "NVIDIA NIM" && p.2.starts_with("https://")));
     }
 }

@@ -63,8 +63,11 @@ pub struct Agent {
     pub provider: String,
 }
 
+/// Bit del modo restringido dentro de `mode`: la carpeta aún no es de confianza.
+const LOCKED: u8 = 0x80;
+
 fn mode_of(m: &AtomicU8) -> Permission {
-    match m.load(Ordering::Relaxed) {
+    match m.load(Ordering::Relaxed) & !LOCKED {
         1 => Permission::AcceptEdits,
         2 => Permission::Auto,
         3 => Permission::Plan,
@@ -166,7 +169,13 @@ impl Agent {
             Permission::Auto => 2,
             Permission::Plan => 3,
         };
-        self.mode.store(v, Ordering::Relaxed);
+        let locked = self.mode.load(Ordering::Relaxed) & LOCKED;
+        self.mode.store(v | locked, Ordering::Relaxed);
+    }
+
+    /// Modo restringido: sin escribir archivos ni ejecutar comandos, sea cual sea el modo de permisos.
+    pub fn set_locked(&self, locked: bool) {
+        if locked { self.mode.fetch_or(LOCKED, Ordering::Relaxed) } else { self.mode.fetch_and(!LOCKED, Ordering::Relaxed) };
     }
 
     pub fn send(&self, text: String, model: &str, effort: Effort) {
@@ -629,6 +638,9 @@ fn write_change<E: Fn(Event)>(ctx: &Ctx<'_, E>, rel: &str, p: &Path, old: Option
 fn tool<E: Fn(Event)>(name: &str, input: Value, ctx: &Ctx<'_, E>) -> Result<String, String> {
     let mode = mode_of(ctx.mode);
     let root = ctx.root;
+    if ctx.mode.load(Ordering::Relaxed) & LOCKED != 0 && !matches!(name, "read_file" | "list_dir" | "search") {
+        return Err("modo restringido: el usuario aún no confía en esta carpeta, así que no se puede escribir ni ejecutar nada. Díselo si lo necesitas".into());
+    }
     if read_only(mode) && !matches!(name, "read_file" | "list_dir" | "search") {
         return Err("modo planificación: solo se puede leer. Propón el cambio en el plan".into());
     }

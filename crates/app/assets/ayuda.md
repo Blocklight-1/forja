@@ -134,6 +134,13 @@ python = "pyright-langserver --stdio"
 - **Historial** (icono de reloj en el lateral): los commits de git que tocaron el archivo activo, del más nuevo al más viejo, con fecha y autor; sigue al archivo aunque se haya renombrado. Un clic en uno muestra lo que cambió en ese archivo en ese commit. El botón de flechas lo vuelve a leer.
 - En el lateral solo la pestaña elegida lleva nombre; las demás lo muestran al pasar el ratón.
 
+## Modo restringido
+
+- Al abrir una carpeta en la que aún no has dicho que confías, sale un aviso arriba: **modo restringido**. En él, el agente del chat puede leer pero no escribir archivos ni ejecutar comandos, y las tareas del proyecto (npm, gradlew, cargo, flutter…) no se lanzan.
+- Los servidores de lenguaje y la terminal funcionan igual.
+- **Confiar en esta carpeta** lo quita para esa carpeta y todo lo que tiene dentro, y se recuerda. Hazlo solo con proyectos que sabes de dónde vienen: sus scripts pueden hacer cualquier cosa en tu equipo.
+- Con un archivo suelto, sin carpeta abierta, no hay modo restringido.
+
 ## Git
 
 - `Ctrl+Mayús+G` abre git en el lateral. Necesita `git` instalado en el equipo.

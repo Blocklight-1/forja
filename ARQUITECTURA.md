@@ -87,11 +87,16 @@ El servidor de un lenguaje solo se arranca al abrir un archivo de ese lenguaje. 
 | 9 ✅ | Editor: paréntesis pareja, mover y duplicar líneas (Alt+↑/↓, Mayús+Alt+↓), Ctrl+D, editor dividido (Ctrl+Mayús+D). Lenguajes: documentación al pasar el ratón, renombrar (F2), referencias (Mayús+F12). Agente: modos de permisos (preguntar, aceptar ediciones, automático, planificación), esfuerzo, barra de contexto con resumir, edición por trozos, permiso con diferencias, comandos en el terminal de Forja, deshacer, «Pensando…» | Trabajo con agentes |
 | 10 ✅ | Editor propio sobre ropey: varios cursores (Alt+clic, Ctrl+Alt+↑/↓, Ctrl+D, Esc), plegado por llaves o sangría (flecha en el margen, «⋯» para abrir), archivos enormes fluidos (solo se dibuja y colorea lo visible, y de las líneas de más de 2000 caracteres solo el tramo que se ve; colores en varios frames si se salta lejos). La ventana se abre donde se cerró: monitor, posición, tamaño y maximizada (`GetWindowPlacement` de Windows, en `ajustes.json`) | Editor para archivos de 100 000 líneas |
 | 11 ✅ | Pruebas de estrés (31 archivos: líneas de 10 M de caracteres, HTML de 200 000 líneas, comentarios sin cerrar, Unicode difícil, codificaciones, binario): todas por debajo de 40 MB + 3× el tamaño del archivo. Codificaciones: UTF-16 (con o sin BOM) y Windows-1252 se abren y se guardan igual; UTF-8 roto y binario, en solo lectura con aviso y «Editar igualmente». Teclado: F6/Mayús+F6 entre zonas, Ctrl+1 editor, Ctrl+0 lateral, Ctrl+Tab y Ctrl+AvPág/RePág entre pestañas, ←/→ en el árbol, Alt sola para los menús, anillo de foco visible | Uso con teclado y archivos raros |
+| 12 ✅ | Aviso de binario, menús Editar/Selección/Ver/Ir/Ayuda, atrás y adelante (Alt+←/→, ratón, flechas), guía con F1; esquema e historial del archivo, bienvenida, sesión y recientes, campana de avisos; chat con conversaciones guardadas, adjuntos y controles junto a la caja; tarjetas, barra de iconos, botones de disposición y caja de búsqueda; modo restringido | Uso diario como VS Code |
 | Después | Depurador (DAP), marcas de git en el margen del editor, atajos configurables | — |
 
-## Plan del hito 12: lo que se trae de VS Code (decidido el 20-12-2026, en marcha)
+## Plan del hito 12: lo que se trae de VS Code (decidido el 20-12-2026; bloques 1–5 hechos)
 
-Estado (20-12-2026): bloques 1, 2 y 3 hechos, probados en la ventana y con commit (RAM 34,8–35,2 MB tras usarla; 40,7–41,2 MB medida 10 s después de abrir: pendiente comparar con la versión anterior, ya compilada en `..\forja-antes`). Bloque 4 (aspecto) escrito y compilado, sin probar ni commit. Faltan 5 (modo restringido) y la entrevista de extensiones. Decisión tomada al hacerlo: los errores ya no abren una ventana de Windows, van a los avisos en rojo y a la campana.
+Estado (21-12-2026): bloques 1 a 5 hechos, probados en la ventana y con commit. Falta la entrevista y el diseño de las extensiones (bloque 6). Decisiones tomadas al hacerlo:
+- Los errores ya no abren una ventana de Windows: van en rojo a los avisos y a la campana.
+- Las conversaciones del chat se guardan en `%APPDATA%\forja\chats\<carpeta>-<hash FNV>\<segundos> <título>.json`; el nombre lleva el título para listarlas sin abrirlas. Al reabrir una, el agente retoma solo el texto (no las llamadas a herramientas).
+- Tarjetas y barra de iconos son dos casillas de Ajustes › Apariencia › Distribución. En ajustes guardados antes de que existieran, solo las lleva el diseño 7.
+- Modo restringido: solo con carpeta abierta (un archivo suelto no lo tiene). La confianza vale para la carpeta y todo lo de dentro y se guarda en `trusted`. El agente sigue leyendo; no escribe ni ejecuta. Git pull/push y la terminal no se bloquean.
 
 Regla legal: se toman ideas de interfaz (menús, barra de iconos, esquema, navegación), que no tienen derechos de autor, pero nunca el nombre ni el logo de VS Code, sus iconos «Codicons», sus textos ni la marca «Copilot». Iconos solo de Phosphor (MIT) y textos propios. No imitar su combinación de colores y disposición hasta parecerse a VS Code: el diseño 7 es propio.
 
@@ -136,6 +141,7 @@ Cada hito acaba con una medición de RAM (memoria privada, ventana maximizada co
 | 6 | 36 MB |
 | 7 | 39 MB (con ajustes, chat y git abiertos; exe de 19,5 MB) |
 | 9 | 41 MB (editor dividido, chat con NVIDIA NIM y servidor de Dart abiertos; exe de 21 MB) |
+| 12 | 34,7 MB con un archivo pequeño y el diseño 7, lo mismo que justo antes del hito (34,7). Con el diseño 1 (fuentes de Windows) unos 41 MB. Exe de 22 MB; en reposo, un tic de CPU cada 10 s |
 | 10 | 37,5 MB con un archivo pequeño (el editor anterior, 37,7). Con uno de 100 000 líneas: 39–41 MB, se abre en menos de 1,5 s y en reposo gasta un tic de CPU cada 10 s; el anterior tardaba más de 4 s en abrirlo, gastaba 640 MB, 1,5 s de CPU cada 10 s en reposo y ~130 ms por AvPág (ahora ~35 ms, lo mismo que un frame vacío de egui en este equipo) |
 
 ## Notas
