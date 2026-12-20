@@ -207,7 +207,9 @@ Ajustes › Apariencia (`Ctrl+,`):
 - **Temas de color de VS Code**: si la extensión trae temas (un .vsix de un tema, o su carpeta), aparecen en Ajustes › Apariencia › Colores del código junto a los de Forja. Se usan los colores del código; el fondo y los paneles siguen siendo los del diseño de Forja. De las extensiones de VS Code solo se leen datos: nunca se ejecuta su código.
 - **Snippets de VS Code**: los de las extensiones instaladas salen en la lista de autocompletado del lenguaje del archivo (con el icono de la pieza de puzle), también sin servidor de lenguaje. Al aceptar uno se inserta con la sangría de la línea; el cursor queda al final (los huecos para rellenar con Tab aún no están).
 - **Gramáticas de VS Code**: los lenguajes que trae una extensión (sus archivos .tmLanguage.json) colorean sus archivos; si Forja ya tenía ese lenguaje, manda el de la extensión. Si una gramática no se puede leer, sale un aviso y el archivo se colorea como antes.
-- Lo demás que pueden hacer las extensiones llega en las próximas versiones.
+- **Extensiones con código (WebAssembly)**: traen un `forja.json` y un `.wasm`. Sus órdenes salen en el menú **Extensiones** y en la paleta (`Ctrl+Mayús+P`, con el icono de la pieza). Una orden trabaja con el archivo abierto: puede leerlo, cambiar el texto o la selección (se deshace con `Ctrl+Z`) y mostrar avisos. Corre aparte, sin congelar Forja, y si tarda demasiado se para sola.
+- **Permisos**: una extensión solo puede leer o escribir archivos de la carpeta abierta, descargar de internet o lanzar programas si lo pide y tú lo apruebas. Al instalarla, Forja pregunta; luego se cambian con las casillas de cada permiso en Ajustes › Extensiones. Los programas se lanzan en la terminal de Forja, a la vista, y no en modo restringido.
+- En la carpeta `ejemplos\mayusculas` del código de Forja hay una extensión de ejemplo (pasa la selección a mayúsculas) con su `.wat`, el texto de WebAssembly, para ver cómo se hace una.
 
 ## Teclado y accesibilidad
 

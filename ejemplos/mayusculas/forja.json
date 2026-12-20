@@ -1,0 +1,6 @@
+{
+  "title": "Mayúsculas",
+  "wasm": "mayusculas.wasm",
+  "commands": [{"id": "mayus", "title": "Pasar la selección a mayúsculas"}],
+  "permissions": []
+}

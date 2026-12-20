@@ -3,6 +3,7 @@
 
 mod disk;
 mod edit;
+mod ext;
 mod git;
 mod look;
 mod parts;
@@ -337,6 +338,12 @@ struct App {
     editor_next: bool,
     /// Snippets de las extensiones, con las extensiones de archivo de su lenguaje.
     snippets: Vec<(Vec<String>, forja_syntax::vscode::Snippet)>,
+    /// Extensiones con código (las que traen forja.json), por nombre.
+    exts: Vec<(String, ext::Manifest)>,
+    /// Órdenes de extensión en marcha: documento, versión y selección al lanzarla, y su resultado al acabar.
+    ext_jobs: Vec<(Option<PathBuf>, u64, (usize, usize), Slot<ext::Out>)>,
+    /// Extensión recién instalada que pide permisos, para preguntar si se le dan.
+    ext_ask: Option<(String, Vec<String>)>,
     /// Carpeta donde se crea lo que se escriba en la paleta con «Nuevo archivo» o «Nueva carpeta».
     new_in: PathBuf,
     outline: Outline,
@@ -507,6 +514,8 @@ enum Cmd {
     New(bool),
     /// Crear ese archivo (o carpeta) y abrirlo.
     Create(PathBuf, bool),
+    /// Orden `id` de la extensión.
+    Ext(String, String),
     Help(Option<&'static str>),
 }
 
@@ -1897,6 +1906,7 @@ impl App {
             Cmd::Back(back) => self.go(back),
             Cmd::New(folder) => self.new_item(folder),
             Cmd::Create(path, folder) => self.create(path, folder),
+            Cmd::Ext(name, id) => self.run_ext(&name, &id),
             Cmd::Help(section) => self.help(section),
             Cmd::References => self.request(Req::References),
             Cmd::Split => self.split = if self.split.is_some() { None } else { Some(self.active) },
@@ -1945,6 +1955,11 @@ impl App {
         .into_iter()
         .map(|(i, n, k, c)| (format!("{i}  {n}"), k, c))
         .collect();
+        for (name, m) in &self.exts {
+            for (id, title) in &m.commands {
+                v.push((format!("{}  {}: {title}", ph::PUZZLE_PIECE, m.title), "", Cmd::Ext(name.clone(), id.clone())));
+            }
+        }
         for (name, cmd) in self.root.as_deref().map(forja_tasks::detect).unwrap_or_default() {
             v.push((format!("{}  Tarea: {name}", ph::PLAY), "", Cmd::Task(name, cmd)));
         }
@@ -2640,8 +2655,14 @@ impl App {
             v
         };
         let (mut themes, mut snips, mut grammars) = (Vec::new(), Vec::new(), Vec::new());
+        self.exts.clear();
         for name in &names {
             let dir = base.join(name);
+            match ext::manifest(&dir) {
+                Some(Ok(m)) => self.exts.push((name.clone(), m)),
+                Some(Err(e)) => self.toasts.error(format!("Extensión {name}: {e}")),
+                None => {}
+            }
             for t in forja_syntax::vscode::themes(&dir) {
                 match t {
                     Ok(t) => themes.push(t),
@@ -2681,6 +2702,94 @@ impl App {
             .collect()
     }
 
+    /// Lanza una orden de extensión en otro hilo con el texto y la selección del archivo activo.
+    fn run_ext(&mut self, name: &str, id: &str) {
+        let Some((_, m)) = self.exts.iter().find(|e| e.0 == name) else { return };
+        let wasm = match fs::read(&m.wasm) {
+            Ok(w) => w,
+            Err(e) => return self.toasts.error(format!("Extensión {}: no se pudo leer {}: {e}", m.title, m.wasm.display())),
+        };
+        // Solo los permisos que pide y que el usuario ha aprobado.
+        let approved = self.settings.ext_perms.get(name).cloned().unwrap_or_default();
+        let perms = m.perms.iter().filter(|p| approved.contains(p)).cloned().collect();
+        let d = self.docs.get(self.active).filter(|d| !d.help);
+        let sel = d.map_or((0, 0), |d| (d.text.primary(0).start(), d.text.primary(0).end()));
+        let job = ext::Job {
+            command: id.to_owned(),
+            text: d.map(|d| d.text.rope.to_string()).unwrap_or_default(),
+            selection: d.map(|d| d.text.rope.slice(sel.0..sel.1).to_string()).unwrap_or_default(),
+            root: self.root.clone(),
+            perms,
+        };
+        let slot: Slot<ext::Out> = Arc::new(Mutex::new(None));
+        let (s, wake) = (slot.clone(), self.lsp.wake.clone());
+        std::thread::spawn(move || {
+            *s.lock().unwrap() = Some(ext::run(&wasm, job));
+            wake();
+        });
+        self.ext_jobs.push((d.map(|d| d.path.clone()), d.map_or(0, |d| d.text.version), sel, slot));
+        self.editor_next = true; // desde un menú o la paleta, el teclado vuelve al editor (Ctrl+Z deshace lo de la extensión)
+    }
+
+    /// Aplica lo que pidieron las órdenes de extensión que han acabado.
+    fn ext_results(&mut self) {
+        let done: Vec<_> = self.ext_jobs.extract_if(.., |j| j.3.lock().unwrap().is_some()).collect();
+        for (path, version, (a, b), slot) in done {
+            let out = slot.lock().unwrap().take().unwrap();
+            if let Some(e) = out.error {
+                self.toasts.error(format!("La extensión falló: {e}"));
+            }
+            for n in out.notes {
+                self.toasts.add(n);
+            }
+            if out.text.is_some() || out.selection.is_some() {
+                match self.docs.iter_mut().find(|d| Some(&d.path) == path.as_ref()) {
+                    Some(d) if d.text.version == version && d.readonly.is_none() => {
+                        if let Some(t) = out.text {
+                            d.text.set_text(0, &t);
+                        } else if let Some(s) = out.selection {
+                            let end = a + s.chars().count();
+                            d.text.replace(0, vec![(a, b, s)]);
+                            d.text.select(0, a, end);
+                        }
+                        (d.dirty, d.changed) = (true, true);
+                    }
+                    _ => self.toasts.error("La extensión no ha cambiado el texto: cambió mientras trabajaba, se cerró o es de solo lectura."),
+                }
+            }
+            for cmd in out.runs {
+                self.task(&format!("Extensión: {cmd}"), &cmd);
+            }
+        }
+    }
+
+    /// Pregunta si se dan a una extensión recién instalada los permisos que pide.
+    fn ext_ask_ui(&mut self, ctx: &egui::Context) {
+        let Some((name, perms)) = &self.ext_ask else { return };
+        let mut answer = None;
+        egui::Modal::new(egui::Id::unique("permisos-extension")).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.label(egui::RichText::new(format!("{}  La extensión {name} pide permiso para:", ph::SHIELD_WARNING)).size(16.0).strong());
+            ui.add_space(6.0);
+            for p in perms {
+                let what = ext::PERMS.iter().find(|k| k.0 == p).map_or("", |k| k.1);
+                ui.label(format!("•  {what}"));
+            }
+            ui.add_space(6.0);
+            ui.weak("Dáselos solo si confías en quien la hizo. Se pueden cambiar luego en Ajustes › Extensiones.");
+            ui.add_space(10.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Permitir").clicked() { answer = Some(true) }
+                if ui.button("No permitir").clicked() { answer = Some(false) }
+            });
+        });
+        if let Some(yes) = answer {
+            let (name, perms) = self.ext_ask.take().unwrap();
+            self.settings.ext_perms.insert(name, if yes { perms } else { Vec::new() });
+            let _ = self.settings.save();
+        }
+    }
+
     /// Ajustes › Extensiones: instalar eligiendo un archivo o una carpeta (se copia a la carpeta de Forja), activar y quitar.
     fn extensions_page(&mut self, ui: &mut egui::Ui) {
         ui.heading("Extensiones");
@@ -2700,6 +2809,10 @@ impl App {
             match forja_config::ext::install(&base, &src) {
                 Ok(name) => {
                     self.load_extensions();
+                    // Si pide permisos, se pregunta ahora; hasta que se aprueben, no los tiene.
+                    if let Some(Ok(m)) = ext::manifest(&base.join(&name)).filter(|m| m.as_ref().is_ok_and(|m| !m.perms.is_empty())) {
+                        self.ext_ask = Some((name.clone(), m.perms));
+                    }
                     let n = forja_syntax::vscode::themes(&base.join(&name)).len();
                     self.toasts.add(if n > 0 { format!("Extensión instalada: {name} ({n} temas de color, en Ajustes › Apariencia)") } else { format!("Extensión instalada: {name}") });
                 }
@@ -2712,6 +2825,7 @@ impl App {
             ui.weak("No hay ninguna extensión instalada.");
         }
         let (mut toggle, mut remove) = (None, None);
+        let mut perm_change = None;
         for name in &list {
             ui.horizontal(|ui| {
                 let mut on = !self.settings.ext_off.contains(name);
@@ -2722,6 +2836,23 @@ impl App {
                     remove = Some(name.clone());
                 }
             });
+            // Permisos que pide, cada uno con su casilla: marcada = aprobado.
+            let Some((_, m)) = self.exts.iter().find(|e| &e.0 == name) else { continue };
+            for p in &m.perms {
+                let what = ext::PERMS.iter().find(|k| k.0 == p).map_or("", |k| k.1);
+                let mut ok = self.settings.ext_perms.get(name).is_some_and(|v| v.contains(p));
+                ui.horizontal(|ui| {
+                    ui.add_space(24.0);
+                    if ui.checkbox(&mut ok, format!("Permiso: {p} ({what})")).changed() {
+                        perm_change = Some((name.clone(), p.clone(), ok));
+                    }
+                });
+            }
+        }
+        if let Some((n, p, ok)) = perm_change {
+            let v = self.settings.ext_perms.entry(n).or_default();
+            if ok { v.push(p) } else { v.retain(|x| *x != p) }
+            let _ = self.settings.save();
         }
         if let Some(n) = toggle {
             if let Some(i) = self.settings.ext_off.iter().position(|x| *x == n) { self.settings.ext_off.remove(i); } else { self.settings.ext_off.push(n) }
@@ -2733,6 +2864,8 @@ impl App {
             if ask.show() == MessageDialogResult::Yes {
                 match forja_config::ext::remove(&base, &n) {
                     Ok(()) => {
+                        self.settings.ext_perms.remove(&n);
+                        let _ = self.settings.save();
                         self.load_extensions();
                         self.toasts.add(format!("Extensión quitada: {n}"));
                     }
@@ -3074,10 +3207,12 @@ impl eframe::App for App {
         self.handle_lsp();
         self.popup_keys(ctx);
         // Atajos antes que la paleta: si la abren, se dibuja ya en este frame y no se pierde la primera tecla.
-        if self.palette.is_none() && self.modal.is_none() {
+        if self.palette.is_none() && self.modal.is_none() && self.ext_ask.is_none() {
             self.shortcuts(ctx);
         }
         self.modal_ui(ctx);
+        self.ext_ask_ui(ctx);
+        self.ext_results();
         self.palette_ui(ctx);
         self.diff_window(ctx);
 
@@ -3176,6 +3311,17 @@ impl eframe::App for App {
                 if ui.button("Chat").on_hover_text("Chat con el modelo que elijas (Ctrl+L)").clicked() {
                     self.chat.open = !self.chat.open;
                 }
+                let extensiones = ui.menu_button("Extensiones", |ui| {
+                    let mut run = None;
+                    for (name, m) in &self.exts {
+                        for (id, title) in &m.commands {
+                            if item(ui, ph::PUZZLE_PIECE, &format!("{}: {title}", m.title), "") { run = Some(Cmd::Ext(name.clone(), id.clone())) }
+                        }
+                    }
+                    if !self.exts.is_empty() { ui.separator(); }
+                    if item(ui, ph::GEAR, "Gestionar extensiones…", "") { (self.settings_open, self.page) = (true, Some(Page::Extensions)) }
+                    if let Some(c) = run { self.exec(c) }
+                });
                 let tareas = ui.menu_button("Tareas", |ui| {
                     if ui.button(format!("{}  {}", ph::TERMINAL_WINDOW, "Nueva terminal")).clicked() { self.new_terminal() }
                     if ui.button(format!("{}  {}", ph::SWAP, "Mostrar/ocultar panel  Ctrl+J")).clicked() { self.term_open = !self.term_open }
@@ -3233,7 +3379,7 @@ impl eframe::App for App {
                 });
                 // Esc cierra el menú abierto y deja el foco en su botón, para seguir con ← → e Intro.
                 let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                for m in [&archivo, &editar, &seleccion, &ver, &ir, &codigo, &tareas, &ajustes, &ayuda] {
+                for m in [&archivo, &editar, &seleccion, &ver, &ir, &codigo, &extensiones, &tareas, &ajustes, &ayuda] {
                     if esc && m.inner.is_some() {
                         m.response.request_focus();
                     }

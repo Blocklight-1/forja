@@ -267,6 +267,8 @@ pub struct Settings {
     pub trusted: Vec<PathBuf>,
     /// Extensiones instaladas pero desactivadas, por nombre.
     pub ext_off: Vec<String>,
+    /// Permisos («disco», «red», «procesos») aprobados a cada extensión, por nombre.
+    pub ext_perms: HashMap<String, Vec<String>>,
 }
 
 impl Settings {
