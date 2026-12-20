@@ -101,12 +101,119 @@ fn read(file: &Path, depth: u8, theme: &mut Theme) -> Result<(), String> {
     Ok(())
 }
 
+/// Un snippet de VS Code ya en texto plano: el lenguaje (su id de VS Code), lo que se escribe para sacarlo,
+/// su nombre y el texto que inserta.
+#[derive(Debug, PartialEq)]
+pub struct Snippet {
+    pub lang: String,
+    pub prefix: String,
+    pub name: String,
+    pub body: String,
+}
+
+/// El cuerpo de un snippet sin marcas: `${1:texto}` deja «texto», `${1|a,b|}` deja «a», `$1`, `${1}` y las variables
+/// (`$TM_FILENAME`…) desaparecen, y `\$` es un «$».
+// shortcut: sin saltos entre huecos con Tab; el cursor queda al final. Cuando se eche de menos, guardar los huecos.
+fn plain(body: &str) -> String {
+    let (mut out, mut cs) = (String::new(), body.chars().peekable());
+    while let Some(c) = cs.next() {
+        match c {
+            '\\' if matches!(cs.peek(), Some('$' | '}' | '\\')) => out.extend(cs.next()),
+            '$' if cs.peek() == Some(&'{') => {
+                cs.next();
+                while cs.peek().is_some_and(|c| c.is_alphanumeric() || *c == '_') {
+                    cs.next();
+                }
+                match cs.next() {
+                    // ${1:por defecto}: lo de dentro, que a su vez puede llevar marcas.
+                    Some(':') => {
+                        let (mut inner, mut depth) = (String::new(), 0);
+                        for c in cs.by_ref() {
+                            match c {
+                                '{' => depth += 1,
+                                '}' if depth == 0 => break,
+                                '}' => depth -= 1,
+                                _ => {}
+                            }
+                            inner.push(c);
+                        }
+                        out += &plain(&inner);
+                    }
+                    Some('|') => {
+                        let choices: String = cs.by_ref().take_while(|&c| c != '|').collect();
+                        out += choices.split(',').next().unwrap_or("");
+                        cs.next(); // la «}»
+                    }
+                    _ => {}
+                }
+            }
+            '$' if cs.peek().is_some_and(|c| c.is_alphanumeric() || *c == '_') => {
+                while cs.peek().is_some_and(|c| c.is_alphanumeric() || *c == '_') {
+                    cs.next();
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn package(dir: &Path) -> Option<(std::path::PathBuf, Value)> {
+    let root = [dir.to_path_buf(), dir.join("extension")].into_iter().find(|d| d.join("package.json").is_file())?;
+    let pkg = serde_json::from_str(&strip_jsonc(&fs::read_to_string(root.join("package.json")).ok()?)).ok()?;
+    Some((root, pkg))
+}
+
+/// Lenguajes que declara la extensión: (id de VS Code, extensiones de archivo sin punto y en minúsculas).
+pub fn languages(dir: &Path) -> Vec<(String, Vec<String>)> {
+    let Some((_, pkg)) = package(dir) else { return Vec::new() };
+    let list = pkg["contributes"]["languages"].as_array().cloned().unwrap_or_default();
+    list.iter()
+        .filter_map(|l| {
+            let exts = l["extensions"].as_array()?.iter().filter_map(|e| Some(e.as_str()?.trim_start_matches('.').to_lowercase())).collect();
+            Some((l["id"].as_str()?.to_owned(), exts))
+        })
+        .collect()
+}
+
+/// Snippets de la extensión (`contributes.snippets`), o el error de cada archivo que no se pudo leer.
+pub fn snippets(dir: &Path) -> Vec<Result<Snippet, String>> {
+    let Some((root, pkg)) = package(dir) else { return Vec::new() };
+    let mut out = Vec::new();
+    for s in pkg["contributes"]["snippets"].as_array().into_iter().flatten() {
+        let (Some(lang), Some(path)) = (s["language"].as_str(), s["path"].as_str()) else { continue };
+        let file = root.join(path);
+        let v = fs::read_to_string(&file).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Value>(&strip_jsonc(&t)).map_err(|e| e.to_string()));
+        let v = match v {
+            Ok(v) => v,
+            Err(e) => {
+                out.push(Err(format!("{}: {e}", file.display())));
+                continue;
+            }
+        };
+        let lines = |v: &Value| match v {
+            Value::Array(a) => a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"),
+            v => v.as_str().unwrap_or_default().to_owned(),
+        };
+        for (name, sn) in v.as_object().into_iter().flatten() {
+            let body = plain(&lines(&sn["body"]));
+            let prefixes = match &sn["prefix"] {
+                Value::Array(a) => a.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+                Value::String(p) => vec![p.clone()],
+                _ => Vec::new(),
+            };
+            for prefix in prefixes {
+                out.push(Ok(Snippet { lang: lang.to_owned(), prefix, name: name.clone(), body: body.clone() }));
+            }
+        }
+    }
+    out
+}
+
 /// Temas de una extensión instalada en `dir` (el `package.json` en ella o en `extension/`, como en un .vsix):
 /// (nombre, tema) o el error de cada uno. Sin `package.json` o sin temas, nada.
 pub fn themes(dir: &Path) -> Vec<Result<(String, Theme), String>> {
-    let Some(root) = [dir.to_path_buf(), dir.join("extension")].into_iter().find(|d| d.join("package.json").is_file()) else { return Vec::new() };
-    let Ok(pkg) = fs::read_to_string(root.join("package.json")) else { return Vec::new() };
-    let Ok(pkg) = serde_json::from_str::<Value>(&strip_jsonc(&pkg)) else { return vec![Err(format!("{}: package.json dañado", dir.display()))] };
+    let Some((root, pkg)) = package(dir) else { return Vec::new() };
     let list = pkg["contributes"]["themes"].as_array().cloned().unwrap_or_default();
     list.iter()
         .filter_map(|t| {
@@ -132,6 +239,22 @@ mod tests {
         assert_eq!(color("#fa0"), Some(Color { r: 0xff, g: 0xaa, b: 0, a: 255 }));
         assert_eq!(color("#11223380"), Some(Color { r: 0x11, g: 0x22, b: 0x33, a: 0x80 }));
         assert_eq!(color("rojo"), None);
+    }
+
+    #[test]
+    fn snippet_bodies_and_files() {
+        assert_eq!(plain("for (${1:i} = 0; $1 < ${2:n}; $1++) {\n\t$0\n}"), "for (i = 0;  < n; ++) {\n\t\n}");
+        assert_eq!(plain("${1|uno,dos|} \\$x ${TM_FILENAME} ${2:a ${3:b}}"), "uno $x  a b");
+        let tmp = std::env::temp_dir().join("forja_test_snip");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("snippets")).unwrap();
+        fs::write(tmp.join("package.json"), r##"{"contributes":{"languages":[{"id":"dart","extensions":[".dart"]}],"snippets":[{"language":"dart","path":"./snippets/d.json"}]}}"##).unwrap();
+        fs::write(tmp.join("snippets/d.json"), "{ // comentario\n \"Clase\": {\"prefix\": [\"cls\", \"clase\"], \"body\": [\"class ${1:Nombre} {\", \"\\t$0\", \"}\"]},}").unwrap();
+        let s: Vec<Snippet> = snippets(&tmp).into_iter().map(Result::unwrap).collect();
+        assert_eq!(s.len(), 2, "un snippet por prefijo");
+        assert_eq!((s[0].lang.as_str(), s[0].prefix.as_str(), s[0].body.as_str()), ("dart", "cls", "class Nombre {\n\t\n}"));
+        assert_eq!(languages(&tmp), [("dart".to_owned(), vec!["dart".to_owned()])]);
+        fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[test]

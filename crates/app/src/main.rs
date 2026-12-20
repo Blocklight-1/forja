@@ -125,7 +125,7 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             let mut app = App { settings: Settings::load(), ..Default::default() };
             look::apply(&cc.egui_ctx, &app.settings);
-            app.load_ext_themes();
+            app.load_extensions();
             app.side_open = app.settings.look.explorer != Side::Hidden;
             app.chat.model = app.settings.default_model.as_deref().and_then(|m| m.split_once('/')).map(|(p, m)| (p.into(), m.into()));
             // El hilo de cada servidor LSP despierta la ventana cuando llega algo.
@@ -193,6 +193,16 @@ struct Popup {
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
+
+/// Extensiones de archivo de los lenguajes de VS Code más habituales, para los snippets de extensiones que no
+/// declaran su lenguaje (el lenguaje lo pone VS Code).
+const LANG_EXTS: &[(&str, &str)] = &[
+    ("rust", "rs"), ("dart", "dart"), ("python", "py pyw"), ("javascript", "js mjs cjs"), ("typescript", "ts mts cts"),
+    ("javascriptreact", "jsx"), ("typescriptreact", "tsx"), ("java", "java"), ("kotlin", "kt kts"), ("c", "c h"),
+    ("cpp", "cpp cc cxx hpp hh"), ("csharp", "cs"), ("go", "go"), ("php", "php"), ("ruby", "rb"), ("swift", "swift"),
+    ("html", "html htm"), ("css", "css"), ("scss", "scss"), ("json", "json"), ("yaml", "yaml yml"), ("markdown", "md"),
+    ("shellscript", "sh bash"), ("powershell", "ps1 psm1"), ("sql", "sql"), ("lua", "lua"), ("xml", "xml"),
+];
 
 /// Topes de la vista previa de Markdown. Solo se pintan los bloques visibles, pero una tabla o lista es un solo
 /// bloque y se pinta entera (una tabla de 150 000 filas llenaba más de 1,5 GB; una de 11 000, 160 MB).
@@ -325,6 +335,8 @@ struct App {
     fwd: Vec<(PathBuf, usize)>,
     /// Devolver el teclado al editor en el próximo frame: al cerrarse, un menú se lo queda para su botón.
     editor_next: bool,
+    /// Snippets de las extensiones, con las extensiones de archivo de su lenguaje.
+    snippets: Vec<(Vec<String>, forja_syntax::vscode::Snippet)>,
     /// Carpeta donde se crea lo que se escriba en la paleta con «Nuevo archivo» o «Nueva carpeta».
     new_in: PathBuf,
     outline: Outline,
@@ -831,7 +843,17 @@ impl App {
         self.sync_lsp(); // el servidor tiene que ver el texto actual antes de contestar
         let Some(d) = self.docs.get(self.active) else { return };
         let pos = lsp_pos(&d.text.rope, d.cursor());
-        let Some(s) = self.lsp.get(&d.path) else { return };
+        let Some(s) = self.lsp.get(&d.path) else {
+            // Sin servidor de lenguaje, la lista lleva solo los snippets de las extensiones.
+            if matches!(req, Req::Completion) {
+                let (path, start) = (d.path.clone(), word_start(&d.text.rope, d.cursor()));
+                let items = self.snippet_items(&path);
+                if !items.is_empty() {
+                    self.popup = Some(Popup { path, start, items, selected: 0 });
+                }
+            }
+            return;
+        };
         match req {
             Req::Completion => s.completion(&d.path, pos),
             Req::Definition => s.definition(&d.path, pos),
@@ -881,7 +903,8 @@ impl App {
     fn handle_lsp(&mut self) {
         for ev in self.lsp.poll() {
             match ev {
-                Event::Completion(path, items) => {
+                Event::Completion(path, mut items) => {
+                    items.extend(self.snippet_items(&path));
                     let Some(d) = self.docs.get(self.active).filter(|d| d.path == path) else { continue };
                     if !items.is_empty() {
                         self.popup = Some(Popup { path, start: word_start(&d.text.rope, d.cursor()), items, selected: 0 });
@@ -937,7 +960,14 @@ impl App {
     fn accept(&mut self, item: usize) {
         let Some(p) = self.popup.take() else { return };
         let Some(d) = self.docs.get_mut(self.active) else { return };
-        let insert = &p.items[item].insert;
+        let mut insert = p.items[item].insert.clone();
+        // Varias líneas (snippets): las siguientes con la sangría de la línea y los tabuladores como la del archivo.
+        if insert.contains('\n') {
+            let r = &d.text.rope;
+            let indent: String = r.line(r.char_to_line(p.start)).chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+            insert = insert.replace('\t', &forja_core::indent_unit(r)).replace('\n', &format!("\n{indent}"));
+        }
+        let insert = &insert;
         let c = d.cursor().max(p.start);
         d.text.replace(0, vec![(p.start, c, insert.clone())]);
         let end = p.start + insert.chars().count();
@@ -2598,19 +2628,44 @@ impl App {
         }
     }
 
-    /// Temas de color de las extensiones activas (de VS Code: solo datos), para el código.
-    fn load_ext_themes(&mut self) {
+    /// Lo que se lee de las extensiones activas (de VS Code: solo datos): temas de color y snippets.
+    fn load_extensions(&mut self) {
         let base = forja_config::ext::dir();
-        let mut themes = Vec::new();
+        let (mut themes, mut snips, mut langs) = (Vec::new(), Vec::new(), Vec::new());
         for name in forja_config::ext::list(&base).into_iter().filter(|n| !self.settings.ext_off.contains(n)) {
-            for t in forja_syntax::vscode::themes(&base.join(&name)) {
+            let dir = base.join(&name);
+            for t in forja_syntax::vscode::themes(&dir) {
                 match t {
                     Ok(t) => themes.push(t),
                     Err(e) => self.toasts.error(format!("Extensión {name}: no se pudo leer un tema: {e}")),
                 }
             }
+            for s in forja_syntax::vscode::snippets(&dir) {
+                match s {
+                    Ok(s) => snips.push(s),
+                    Err(e) => self.toasts.error(format!("Extensión {name}: no se pudieron leer sus snippets: {e}")),
+                }
+            }
+            langs.extend(forja_syntax::vscode::languages(&dir));
         }
         self.hl.set_extra(themes);
+        // Cada snippet con las extensiones de archivo de su lenguaje: las que declaren las extensiones y las habituales.
+        let exts_of = |lang: &str| -> Vec<String> {
+            let mut v: Vec<String> = langs.iter().filter(|l| l.0 == lang).flat_map(|l| l.1.clone()).collect();
+            v.extend(LANG_EXTS.iter().filter(|l| l.0 == lang).flat_map(|l| l.1.split(' ')).map(String::from));
+            v
+        };
+        self.snippets = snips.into_iter().map(|s| (exts_of(&s.lang), s)).collect();
+    }
+
+    /// Snippets para el lenguaje de `path`, como entradas de la lista de autocompletado.
+    fn snippet_items(&self, path: &Path) -> Vec<Completion> {
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        self.snippets
+            .iter()
+            .filter(|(exts, _)| exts.contains(&ext))
+            .map(|(_, s)| Completion { label: s.prefix.clone(), detail: format!("{} {}", ph::PUZZLE_PIECE, s.name), insert: s.body.clone() })
+            .collect()
     }
 
     /// Ajustes › Extensiones: instalar eligiendo un archivo o una carpeta (se copia a la carpeta de Forja), activar y quitar.
@@ -2631,7 +2686,7 @@ impl App {
         if let Some(src) = src {
             match forja_config::ext::install(&base, &src) {
                 Ok(name) => {
-                    self.load_ext_themes();
+                    self.load_extensions();
                     let n = forja_syntax::vscode::themes(&base.join(&name)).len();
                     self.toasts.add(if n > 0 { format!("Extensión instalada: {name} ({n} temas de color, en Ajustes › Apariencia)") } else { format!("Extensión instalada: {name}") });
                 }
@@ -2658,14 +2713,14 @@ impl App {
         if let Some(n) = toggle {
             if let Some(i) = self.settings.ext_off.iter().position(|x| *x == n) { self.settings.ext_off.remove(i); } else { self.settings.ext_off.push(n) }
             let _ = self.settings.save();
-            self.load_ext_themes();
+            self.load_extensions();
         }
         if let Some(n) = remove {
             let ask = MessageDialog::new().set_title("Forja").set_description(format!("¿Quitar la extensión {n}? Se borra la copia de Forja; tu archivo original no se toca.")).set_buttons(MessageButtons::YesNo);
             if ask.show() == MessageDialogResult::Yes {
                 match forja_config::ext::remove(&base, &n) {
                     Ok(()) => {
-                        self.load_ext_themes();
+                        self.load_extensions();
                         self.toasts.add(format!("Extensión quitada: {n}"));
                     }
                     Err(e) => self.toasts.error(format!("No se pudo quitar {n}: {e}")),
