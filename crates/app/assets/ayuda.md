@@ -26,6 +26,10 @@ Esta guía está en la columna de la derecha; a la izquierda tienes el índice. 
 
 ## Pestañas y archivos
 
+- **Crear un archivo**: `Ctrl+N`, Archivo › Nuevo archivo… o el botón de la hoja con + en la cabecera del árbol. Escribe el nombre e Intro: se crea junto al archivo activo (o en la carpeta abierta) y se abre. Puede llevar carpetas: `src/nuevo.rs` crea también `src`.
+- **Crear una carpeta**: Archivo › Nueva carpeta… o el botón de la carpeta con + del árbol.
+- No se puede crear nada fuera de la carpeta abierta ni sobrescribir algo que ya existe: la caja dice por qué.
+
 - Cada archivo abierto es una pestaña arriba del editor. Un punto en la pestaña indica cambios sin guardar.
 - `Ctrl+S` guarda. `Ctrl+W` cierra la pestaña; si tiene cambios sin guardar, Forja pregunta antes.
 - `Ctrl+Tab` y `Ctrl+AvPág` pasan a la pestaña siguiente; `Ctrl+Mayús+Tab` y `Ctrl+RePág`, a la anterior.

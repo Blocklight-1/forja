@@ -325,6 +325,8 @@ struct App {
     fwd: Vec<(PathBuf, usize)>,
     /// Devolver el teclado al editor en el próximo frame: al cerrarse, un menú se lo queda para su botón.
     editor_next: bool,
+    /// Carpeta donde se crea lo que se escriba en la paleta con «Nuevo archivo» o «Nueva carpeta».
+    new_in: PathBuf,
     outline: Outline,
     /// Commits del archivo activo (Historial), y de qué archivo son.
     history: Option<(PathBuf, Result<Vec<git::Commit>, String>)>,
@@ -439,6 +441,8 @@ enum Mode {
     Files,
     /// Ir a línea (Ctrl+G).
     Line,
+    /// Nombre del archivo (o carpeta, con `true`) que se crea en `App::new_in`.
+    New(bool),
     /// Nombre nuevo para el símbolo del cursor (F2).
     Rename,
 }
@@ -487,6 +491,10 @@ enum Cmd {
     Rename(String),
     References,
     Back(bool),
+    /// Pedir el nombre de un archivo (o carpeta, con `true`) nuevo.
+    New(bool),
+    /// Crear ese archivo (o carpeta) y abrirlo.
+    Create(PathBuf, bool),
     Help(Option<&'static str>),
 }
 
@@ -588,6 +596,39 @@ impl App {
                 self.active = self.docs.len() - 1;
             }
             Err(e) => self.toasts.error(&format!("No se pudo abrir {}: {e}", path.display())),
+        }
+    }
+
+    /// Pide el nombre de un archivo o carpeta nuevos. Se crea junto al archivo activo si está en la carpeta abierta;
+    /// si no, en la carpeta abierta.
+    fn new_item(&mut self, folder: bool) {
+        let Some(root) = self.root.clone() else {
+            return self.toasts.error("Abre antes una carpeta (Ctrl+Mayús+O) para crear archivos en ella.");
+        };
+        let here = self.docs.get(self.active).and_then(|d| d.path.parent()).filter(|p| p.starts_with(&root));
+        self.new_in = here.map_or(root, Path::to_path_buf);
+        self.palette = Some(Palette::new(Mode::New(folder), String::new()));
+    }
+
+    fn create(&mut self, path: PathBuf, folder: bool) {
+        let made = if folder {
+            fs::create_dir_all(&path)
+        } else {
+            fs::create_dir_all(path.parent().unwrap_or(&path)).and_then(|()| fs::File::create_new(&path).map(drop))
+        };
+        if let Err(e) = made {
+            return self.toasts.error(format!("No se pudo crear {}: {e}", path.display()));
+        }
+        // Que se vea en el árbol: se releen las carpetas y se despliegan las que lo contienen.
+        self.dirs.clear();
+        let root = self.root.clone().unwrap_or_default();
+        for a in path.ancestors().skip(1).take_while(|a| a.starts_with(&root) && *a != root) {
+            self.expanded.insert(a.to_path_buf());
+        }
+        if folder {
+            self.expanded.insert(path);
+        } else {
+            self.open(path);
         }
     }
 
@@ -1625,6 +1666,7 @@ impl App {
         if pressed(K::new(M::COMMAND, Key::Comma)) { self.exec(Cmd::Look) }
         if pressed(K::new(cs, Key::O)) { self.open_folder_dialog() }
         if pressed(K::new(M::COMMAND, Key::O)) { self.open_file_dialog() }
+        if pressed(K::new(M::COMMAND, Key::N)) { self.exec(Cmd::New(false)) }
         if pressed(K::new(M::COMMAND, Key::S)) { self.save_active() }
         if pressed(K::new(M::COMMAND, Key::W)) && !self.docs.is_empty() { self.close(self.active) }
         if pressed(K::new(M::COMMAND, Key::Space)) { self.request(Req::Completion) }
@@ -1823,6 +1865,8 @@ impl App {
             }
             Cmd::Rename(name) => self.request(Req::Rename(name)),
             Cmd::Back(back) => self.go(back),
+            Cmd::New(folder) => self.new_item(folder),
+            Cmd::Create(path, folder) => self.create(path, folder),
             Cmd::Help(section) => self.help(section),
             Cmd::References => self.request(Req::References),
             Cmd::Split => self.split = if self.split.is_some() { None } else { Some(self.active) },
@@ -1839,6 +1883,8 @@ impl App {
         let mut v: Vec<(String, &str, Cmd)> = [
             (ph::FOLDER_OPEN, "Abrir carpeta", "Ctrl+Mayús+O", Cmd::OpenFolder),
             (ph::FILE_PLUS, "Abrir archivo", "Ctrl+O", Cmd::OpenFile),
+            (ph::FILE_PLUS, "Nuevo archivo", "Ctrl+N", Cmd::New(false)),
+            (ph::FOLDER_PLUS, "Nueva carpeta", "", Cmd::New(true)),
             (ph::FILES, "Ir a archivo", "Ctrl+P", Cmd::GoToFile),
             (ph::FLOPPY_DISK, "Guardar", "Ctrl+S", Cmd::Save),
             (ph::X, "Cerrar pestaña", "Ctrl+W", Cmd::Close),
@@ -1883,9 +1929,22 @@ impl App {
         let p = self.palette.as_mut().unwrap();
         let key = |k| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
         let (down, up, enter, esc) = (key(egui::Key::ArrowDown), key(egui::Key::ArrowUp), key(egui::Key::Enter), key(egui::Key::Escape));
+        let mut why = "Nada coincide";
         let items: Vec<(String, String, Cmd)> = if p.mode == Mode::Rename {
             let name = p.query.trim();
             if name.is_empty() { Vec::new() } else { vec![(format!("{}  Renombrar a «{name}» en todo el proyecto", ph::PENCIL_SIMPLE), "Intro".into(), Cmd::Rename(name.to_owned()))] }
+        } else if let Mode::New(folder) = p.mode {
+            match new_path(&self.new_in, &p.query) {
+                Ok(path) => {
+                    let rel = path.strip_prefix(&root).unwrap_or(&path).display().to_string();
+                    let what = if folder { "la carpeta" } else { "el archivo" };
+                    vec![(format!("{}  Crear {what} {rel}", if folder { ph::FOLDER_PLUS } else { ph::FILE_PLUS }), "Intro".into(), Cmd::Create(path, folder))]
+                }
+                Err(e) => {
+                    why = e;
+                    Vec::new()
+                }
+            }
         } else if p.mode == Mode::Line {
             // «120» o «120:8» (línea y columna, desde 1).
             let mut nums = p.query.split([':', ',']).map(|n| n.trim().parse::<usize>().ok());
@@ -1933,6 +1992,8 @@ impl App {
                         Mode::Files => "Nombre del archivo",
                         Mode::Line => "Número de línea (y :columna)",
                         Mode::Rename => "Nombre nuevo",
+                        Mode::New(false) => "Nombre del archivo nuevo (también con carpetas: src/nuevo.rs)",
+                        Mode::New(true) => "Nombre de la carpeta nueva",
                         Mode::Commands => "Escribe una orden",
                     };
                     let out = egui::TextEdit::singleline(&mut p.query).hint_text(hint).desired_width(f32::INFINITY).show(ui);
@@ -1971,7 +2032,7 @@ impl App {
                                 Mode::Files if self.files.is_empty() => "Abre una carpeta para buscar archivos",
                                 Mode::Line => "Escribe un número de línea",
                                 Mode::Rename => "Escribe el nombre nuevo",
-                                _ => "Nada coincide",
+                                _ => why,
                             });
                         }
                     });
@@ -2967,6 +3028,9 @@ impl eframe::App for App {
             egui::MenuBar::new().ui(ui, |ui| {
                 let archivo = ui.menu_button("Archivo", |ui| {
                     if item(ui, ph::FOLDER_OPEN, "Abrir carpeta…", "Ctrl+Mayús+O") { self.open_folder_dialog() }
+                    if item(ui, ph::FILE_PLUS, "Nuevo archivo…", "Ctrl+N") { self.exec(Cmd::New(false)) }
+                    if item(ui, ph::FOLDER_PLUS, "Nueva carpeta…", "") { self.exec(Cmd::New(true)) }
+                    ui.separator();
                     if item(ui, ph::FILE_PLUS, "Abrir archivo…", "Ctrl+O") { self.open_file_dialog() }
                     if item(ui, ph::FILES, "Ir a archivo…", "Ctrl+P") { self.exec(Cmd::GoToFile) }
                     if item(ui, ph::FLOPPY_DISK, "Guardar", "Ctrl+S") { self.save_active() }
@@ -3235,13 +3299,17 @@ impl eframe::App for App {
                     Some(root) => {
                         let mut reread = false;
                         let mut fold = false;
+                        let mut new = None;
                         parts::header(ui, ph::FOLDER_SIMPLE, &root.file_name().unwrap_or_default().to_string_lossy(), |ui| {
                             fold = parts::icon_button(ui, ph::ARROWS_IN_SIMPLE, "Plegar todas las carpetas").clicked();
+                            if parts::icon_button(ui, ph::FOLDER_PLUS, "Nueva carpeta").clicked() { new = Some(true) }
+                            if parts::icon_button(ui, ph::FILE_PLUS, "Nuevo archivo (Ctrl+N)").clicked() { new = Some(false) }
                             // shortcut: no vigila el disco; el botón relee. Cuando moleste, `notify`.
                             reread = parts::icon_button(ui, ph::ARROWS_CLOCKWISE, "Volver a leer las carpetas del disco").clicked();
                         });
                         if reread { self.dirs.clear() }
                         if fold { self.expanded.clear() }
+                        if let Some(folder) = new { self.new_item(folder) }
                         egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             self.tree(ui, &root, 0, None)
@@ -3508,6 +3576,20 @@ impl eframe::App for App {
     }
 }
 
+/// Ruta de lo que se crea al escribir `name` en `dir`: relativa a ella, sin salirse («..», rutas absolutas) y que
+/// no exista ya. Admite subcarpetas («src/nuevo.rs»).
+fn new_path(dir: &Path, name: &str) -> Result<PathBuf, &'static str> {
+    let rel = Path::new(name.trim());
+    if name.trim().is_empty() {
+        return Err("Escribe el nombre");
+    }
+    if !rel.components().all(|c| matches!(c, std::path::Component::Normal(_))) || name.contains([':', '*', '?', '"', '<', '>', '|']) {
+        return Err("Ese nombre no vale: sin «..», sin unidad y sin : * ? \" < > |");
+    }
+    let p = dir.join(rel);
+    if p.exists() { Err("Ya existe uno con ese nombre") } else { Ok(p) }
+}
+
 /// Entrada de menú con su icono y, a la derecha y atenuado, su atajo.
 fn item(ui: &mut egui::Ui, icon: &str, text: &str, keys: &str) -> bool {
     let b = egui::Button::new(format!("{icon}  {text}")).shortcut_text(keys);
@@ -3581,6 +3663,15 @@ mod tests {
     fn finds_the_longest_markdown_block() {
         assert_eq!(longest_block("# Título\n\n| a |\n| b |\n| c |\n\ntexto\n"), 3);
         assert_eq!(longest_block(""), 0);
+    }
+
+    #[test]
+    fn new_names_stay_inside() {
+        let tmp = std::env::temp_dir();
+        assert_eq!(new_path(&tmp, " src/nuevo.rs "), Ok(tmp.join("src/nuevo.rs")));
+        assert!(new_path(&tmp, "../fuera.txt").is_err() && new_path(&tmp, "C:\\x.txt").is_err() && new_path(&tmp, "a?.txt").is_err());
+        assert_eq!(new_path(&tmp, "  "), Err("Escribe el nombre"));
+        assert_eq!(new_path(tmp.parent().unwrap(), tmp.file_name().unwrap().to_str().unwrap()), Err("Ya existe uno con ese nombre"));
     }
 
     #[test]
