@@ -1338,6 +1338,7 @@ dependencies = [
  "forja-syntax",
  "forja-tasks",
  "ignore",
+ "miniz_oxide 0.8.9",
  "raw-window-handle",
  "regex",
  "rfd",

@@ -1,0 +1,225 @@
+# Guía de Forja
+
+Forja es un editor de código ligero: abre cualquier archivo de texto, colorea unos 200 lenguajes, usa los mismos servidores de lenguaje que otros editores para autocompletar y señalar errores, lanza tareas y terminales y tiene un chat con el modelo de IA que elijas.
+
+Esta guía está en la columna de la derecha; a la izquierda tienes el índice. Pulsa **Ctrl+F** para buscar una palabra en toda la guía: Intro salta a la siguiente coincidencia y Mayús+Intro a la anterior. **Esc** cierra la búsqueda y **Ctrl+W** cierra la guía.
+
+## Primeros pasos
+
+- **Abrir una carpeta**: Archivo › Abrir carpeta (`Ctrl+Mayús+O`). La carpeta aparece en el lateral izquierdo como un árbol y es la raíz del proyecto: búsqueda, git, tareas y chat trabajan dentro de ella.
+- **Abrir un archivo suelto**: Archivo › Abrir archivo (`Ctrl+O`).
+- **Ir a un archivo del proyecto por su nombre**: `Ctrl+P` y escribe parte del nombre o de la ruta; no hace falta escribirlo seguido (`mnrs` encuentra `main.rs`).
+- **Ver todas las órdenes**: `Ctrl+Mayús+P` abre la paleta de comandos. Escribe palabras sueltas: «git push», «terminal», «ajustes».
+- También puedes abrir un archivo o una carpeta arrastrándolo al icono de Forja o con `forja.exe ruta` desde la consola.
+
+## Pestañas y archivos
+
+- Cada archivo abierto es una pestaña arriba del editor. Un punto en la pestaña indica cambios sin guardar.
+- `Ctrl+S` guarda. `Ctrl+W` cierra la pestaña; si tiene cambios sin guardar, Forja pregunta antes.
+- `Ctrl+Tab` y `Ctrl+AvPág` pasan a la pestaña siguiente; `Ctrl+Mayús+Tab` y `Ctrl+RePág`, a la anterior.
+- El botón central del ratón sobre una pestaña la cierra.
+- Al cerrar la ventana, Forja pregunta por cada archivo con cambios sin guardar.
+- Si un archivo abierto cambia en disco (otro programa, git, el agente) y aquí no lo has tocado, se recarga solo. Si lo has tocado, aparece un aviso arriba del editor con dos opciones: **Recargar del disco** (pierdes lo de aquí) o **Mantener los míos** (al guardar sobrescribes el disco).
+
+## Codificaciones y archivos raros
+
+- Forja detecta y conserva la codificación: UTF-8 (con o sin BOM), UTF-16 y Windows-1252. Los saltos de línea de Windows (CRLF) también se conservan al guardar.
+- Un archivo **UTF-8 con bytes rotos** se abre en solo lectura: los bytes que no se entienden se ven como �, y al guardar se perderían. Si aun así quieres editarlo, pulsa **Editar igualmente** en el aviso de arriba.
+- Un **archivo binario** (un .exe, una imagen, un .zip) no es texto. Al abrirlo, Forja muestra un aviso en el centro con **No abrir** y **Abrir en solo lectura**. Si después pulsas **Editar igualmente**, sale otro aviso: **Seguir en solo lectura** o **Entiendo que puedo corromperlo**. Guardar un binario editado como texto casi siempre lo estropea.
+- Los dos avisos tienen la casilla **No volver a mostrar**. Para que vuelvan a salir: Ajustes › General.
+
+## Escribir y editar
+
+- **Deshacer** `Ctrl+Z`, **rehacer** `Ctrl+Y` o `Ctrl+Mayús+Z`. También están en el menú Editar.
+- **Cortar, copiar y pegar**: `Ctrl+X`, `Ctrl+C`, `Ctrl+V`. Sin nada seleccionado no copian nada.
+- **Sangría**: Intro mantiene la sangría de la línea y la aumenta tras `{`, `(` o `[`; si el cierre estaba justo detrás, lo baja a su propia línea. Tab mete un nivel con lo que use el archivo (espacios o tabuladores) y Mayús+Tab lo quita. Con varias líneas seleccionadas, Tab y Mayús+Tab las mueven todas.
+- **Paréntesis y comillas**: al escribir `(`, `[`, `{` o comillas se cierran solos; si escribes el de cierre y ya estaba, se lo salta. No se cierran si hay texto pegado detrás del cursor.
+- **Pareja de paréntesis**: con el cursor junto a uno, su pareja se marca con un recuadro.
+- **Mover líneas**: `Alt+↑` y `Alt+↓`. **Duplicar**: `Mayús+Alt+↓`.
+- **Borrar palabras**: `Ctrl+Retroceso` y `Ctrl+Supr`.
+- **Moverse**: `Ctrl+←/→` salta palabras, `Inicio` va al principio del texto de la línea (otra vez, al principio de la línea), `Ctrl+Inicio/Fin` al principio o final del archivo.
+- **Teclados con tildes y asiáticos**: la composición se ve encima del cursor y entra al confirmarla.
+
+## Selección y varios cursores
+
+- **Seleccionar todo**: `Ctrl+A`. Doble clic selecciona una palabra; triple clic, la línea; un clic en el número de línea, también la línea.
+- **Mayús+clic** extiende la selección hasta donde pinchas.
+- **Añadir un cursor**: `Alt+clic` donde quieras, o `Ctrl+Alt+↑/↓` para poner uno en la línea de arriba o abajo.
+- **Siguiente coincidencia**: `Ctrl+D` selecciona la palabra del cursor y, cada vez que lo pulsas, añade un cursor en la siguiente aparición. Así se cambian varias a la vez.
+- **Volver a un solo cursor**: `Esc`.
+- Todo esto también está en el menú Selección.
+
+## Plegar código
+
+- Pasa el ratón por el margen: aparece una flecha junto a las líneas que abren un bloque (por llaves o por sangría). Un clic pliega el bloque y deja `⋯` al final de la línea.
+- Un clic en `⋯` o en la flecha lo despliega. Si el cursor entra en un bloque plegado, se abre solo.
+
+## Buscar y reemplazar
+
+- **En el archivo**: `Ctrl+F` abre la barra de búsqueda arriba del editor. Intro va a la siguiente coincidencia, Mayús+Intro a la anterior; `F3` y `Mayús+F3` también. Todas las coincidencias se marcan en el texto y la actual con un borde.
+- Botones de la barra: **Aa** distingue mayúsculas, **Palabra** solo palabras enteras, **.\*** expresión regular.
+- **Reemplazar**: `Ctrl+H`. «Reemplazar» cambia la actual y pasa a la siguiente; «Reemplazar todo» las cambia todas de una vez (se deshace con `Ctrl+Z`). Con expresión regular, `$1` en el reemplazo es el primer grupo.
+- **En el proyecto**: `Ctrl+Mayús+F` abre la búsqueda en el lateral. Respeta el .gitignore. Un clic en un resultado abre el archivo en esa línea.
+- **Reemplazar en el proyecto**: escribe el texto nuevo y pulsa «Reemplazar todo». Pide confirmación porque escribe en disco y no se puede deshacer; si algún archivo afectado tiene cambios sin guardar, avisa para que lo guardes antes.
+
+## Moverse por el código
+
+- **Ir a línea**: `Ctrl+G` y escribe el número; `120:8` va a la línea 120, columna 8.
+- **Ir a definición**: `F12` sobre un nombre (necesita servidor de lenguaje).
+- **Referencias**: `Mayús+F12` lista en el lateral todos los sitios donde se usa el símbolo.
+- **Atrás y adelante**: `Alt+←` vuelve a donde estaba el cursor antes del último salto (F12, una búsqueda, Ctrl+G, abrir otro archivo o cambiar de pestaña) y `Alt+→` deshace esa vuelta. Funcionan entre archivos, con los botones laterales del ratón (atrás y adelante) y con las dos flechas de la barra de menús.
+- **Saltar entre zonas**: `F6` y `Mayús+F6` pasan el teclado por el lateral, el editor, el chat y la terminal. `Ctrl+1` vuelve al editor y `Ctrl+0` va al lateral.
+
+## Editor dividido
+
+- `Ctrl+Mayús+D` (o `Ctrl+\`) divide el editor en dos: a la izquierda el archivo activo y a la derecha el mismo u otro, que se elige en la lista de arriba.
+- Con el mismo archivo a los dos lados, cada mitad tiene su cursor y sus pliegues, y lo que escribes en una se ve en la otra.
+- La X de la derecha o el mismo atajo cierran la división.
+
+## Markdown
+
+- En un archivo `.md` aparece el botón **Vista previa** arriba del editor: muestra el texto formateado al lado mientras escribes.
+- La vista previa no carga imágenes. En archivos de más de 1 MB o con tablas o listas de más de 2000 líneas seguidas no se muestra, para no llenar la memoria.
+
+## Archivos enormes
+
+- Forja solo maqueta y colorea lo que se ve, así que abre archivos de cientos de miles de líneas con soltura.
+- De las líneas de más de 2000 caracteres solo se maqueta el tramo visible. En esas líneas, si hay tabuladores o caracteres anchos antes de lo que se ve, el cursor puede quedar ligeramente desplazado.
+- Al saltar muy lejos en un archivo grande, los colores pueden tardar un instante en aparecer.
+
+## Lenguajes y servidores LSP
+
+Forja colorea unos 200 lenguajes sin instalar nada. Para autocompletar, ver errores, ir a definición, renombrar y formatear usa un **servidor de lenguaje** (LSP), el mismo que usan otros editores.
+
+- Si el servidor del lenguaje está instalado y en el PATH, se arranca solo al abrir un archivo de ese lenguaje. Si no está, el archivo se abre igual, solo con colores. La barra de estado dice qué servidor está activo o que no hay ninguno.
+- Vienen configurados: Dart, Java (jdtls), Kotlin, Rust (rust-analyzer), Python (pyright), TypeScript y JavaScript, C y C++ (clangd), Go (gopls), C# y PHP.
+- **Añadir o cambiar uno**: crea o edita `%APPDATA%\forja\lsp.toml`:
+
+```toml
+[lsp]
+rust = "rust-analyzer"
+python = "pyright-langserver --stdio"
+```
+
+- **Autocompletar**: aparece al escribir tras un punto o al empezar una palabra; también con `Ctrl+Espacio`. Flechas para elegir, Intro o Tab para aceptar, Esc para cerrar.
+- **Errores**: se subrayan en rojo (errores), amarillo (avisos) o azul (información). Pasa el ratón para leer el mensaje. La barra de estado cuenta errores y avisos; un clic ahí abre la lista y un clic en un error lleva a su línea.
+- **Documentación**: deja el ratón medio segundo sobre un nombre.
+- **Renombrar**: `F2` sobre un nombre, escribe el nuevo e Intro. Cambia todos los archivos del proyecto donde aparece.
+- **Formatear**: `Mayús+Alt+F`.
+- En proyectos Gradle o Maven con varios módulos, Forja busca la raíz del proyecto por sus archivos (settings.gradle, pom.xml…) y arranca un solo servidor para todo.
+
+## Terminal y tareas
+
+- `Ctrl+J` muestra u oculta el panel de abajo. Si no hay ninguna terminal, abre una de PowerShell. El `+` abre otra.
+- Escribe un comando en la caja de abajo y pulsa Intro. Las rutas con línea (`src/main.rs:12:5`) en la salida son enlaces: un clic abre el archivo ahí.
+- **Tareas**: el menú Tareas detecta lo que tiene la carpeta y ofrece sus órdenes: Flutter (`flutter run` en cada dispositivo conectado, `pub get`, test, build apk), Gradle (build, clean, test, assembleDebug), Cargo (build, run, test) y los scripts de `package.json`.
+- Con `flutter run` en marcha aparecen **Hot reload** y **Hot restart**. **Parar** termina el proceso; la X de su pestaña lo cierra.
+- Al cerrar Forja se cierran también todos los procesos que lanzó.
+
+## Git
+
+- `Ctrl+Mayús+G` abre git en el lateral. Necesita `git` instalado en el equipo.
+- Muestra la rama (la lista sirve para cambiar de rama) y una caja para crear una nueva.
+- **Cambios**: cada archivo cambiado con su estado. Un clic en el nombre muestra sus diferencias. Marca las casillas de los que quieras incluir, escribe el mensaje y pulsa **Commit**.
+- **Pull** y **Push** se ejecutan en la terminal, para que veas lo que dicen. Tras un pull, los archivos abiertos sin cambios se recargan.
+- Si la carpeta no es un repositorio, ofrece crearlo.
+- La barra de estado muestra la rama; un clic abre el panel de git.
+
+## Chat con IA
+
+- `Ctrl+L` abre el chat. La primera vez pide añadir un proveedor: Ajustes › Modelos y API keys.
+- **Proveedores**: Anthropic, OpenAI, Google Gemini, Mistral, OpenRouter, NVIDIA NIM, Groq, DeepSeek, xAI, Together, Fireworks, Ollama (local, sin clave) y cualquier otro compatible con la API de OpenAI poniendo su URL.
+- Las **claves** se guardan en el Administrador de credenciales de Windows, nunca en un archivo. Solo salen del equipo hacia su propio proveedor.
+- Al guardar un proveedor, Forja le pide su lista de modelos. Elige el modelo en la lista de arriba del chat. Ningún modelo viene elegido de serie; puedes fijar uno por defecto en Ajustes.
+- `Ctrl+Intro` envía. **Parar** corta la respuesta.
+- **Incluir el archivo abierto** manda el archivo activo con tu pregunta (cuesta tokens).
+- **Barra de contexto**: cuánto ocupa la conversación frente al máximo del modelo. Cuando pasa del 80 % se pone de otro color y aparece un botón para **resumir**: el modelo resume la conversación y se sigue con el resumen. En el menú `⋯` puedes corregir el tamaño de contexto del modelo.
+- **Esfuerzo**: cuánto piensa el modelo antes de responder (Bajo, Medio, Alto, Máx.). Más esfuerzo, más lento y más caro.
+
+## Lo que puede hacer el agente
+
+El modelo del chat puede trabajar en la carpeta abierta con estas herramientas:
+
+- **Leer, listar y buscar** archivos: sin preguntar.
+- **Escribir o editar** archivos y **ejecutar comandos**: según el modo de permisos.
+
+Modos de permisos (lista junto al modelo):
+
+- **Preguntar siempre**: pide permiso cada vez que quiere escribir o ejecutar. Para escribir te enseña las diferencias antes.
+- **Aceptar ediciones**: escribe sin preguntar; los comandos siguen pidiendo permiso.
+- **Automático**: lo hace todo sin preguntar.
+- **Planificación**: solo lee y propone un plan. Al acabar aparece **Aprobar el plan y ejecutarlo**.
+
+Los comandos del agente se ejecutan en una terminal de Forja, a la vista. Tras una respuesta que cambió archivos aparece **Deshacer lo del agente**, que los deja como estaban antes de esa respuesta.
+
+## Apariencia
+
+Ajustes › Apariencia (`Ctrl+,`):
+
+- **Diseños**: 7. Mezcla (el de serie), 1. Clásico, 2. Minimal y 3. Foco, cada uno con modo claro y oscuro. Puedes partir de uno, cambiar lo que quieras y guardarlo como diseño propio.
+- Se puede cambiar: modo (claro, oscuro o el de Windows), colores, tema de colores del código, fuentes de la interfaz y del editor (las de Forja o cualquiera instalada en Windows), tamaños, alto de línea, zoom, lado del explorador y del chat, barra de estado, números de línea, densidad, esquinas, bordes y velocidad de las animaciones («Sin animación» incluida).
+- Todo se ve en la vista previa antes de aplicarlo.
+- La ventana se abre donde se cerró: mismo monitor, posición, tamaño y si estaba maximizada.
+
+## Teclado y accesibilidad
+
+- **Alt** sola lleva el teclado a la barra de menús; luego ← y → cambian de menú, Intro lo abre y Esc vuelve al botón.
+- `F6` y `Mayús+F6` recorren las zonas (lateral, editor, chat, terminal). Siempre se ve un anillo en el control que tiene el teclado.
+- En el árbol de archivos, ↑ y ↓ se mueven, → abre una carpeta y ← la cierra o sube a la de arriba. Intro abre el archivo.
+- Forja funciona con lectores de pantalla: el editor les da las líneas visibles con el cursor y la selección.
+
+## Atajos de teclado
+
+| Atajo | Qué hace |
+|---|---|
+| `F1` | Esta guía |
+| `Ctrl+Mayús+P` | Paleta de comandos |
+| `Ctrl+P` | Ir a archivo |
+| `Ctrl+Mayús+O` | Abrir carpeta |
+| `Ctrl+O` | Abrir archivo |
+| `Ctrl+S` | Guardar |
+| `Ctrl+W` | Cerrar pestaña |
+| `Ctrl+Tab` / `Ctrl+Mayús+Tab` | Pestaña siguiente / anterior |
+| `Ctrl+Z` / `Ctrl+Y` | Deshacer / rehacer |
+| `Ctrl+X` / `Ctrl+C` / `Ctrl+V` | Cortar / copiar / pegar |
+| `Ctrl+A` | Seleccionar todo |
+| `Ctrl+D` | Añadir la siguiente coincidencia |
+| `Alt+clic` | Añadir un cursor |
+| `Ctrl+Alt+↑` / `Ctrl+Alt+↓` | Cursor en la línea de arriba / abajo |
+| `Esc` | Un solo cursor |
+| `Alt+↑` / `Alt+↓` | Mover líneas |
+| `Mayús+Alt+↓` | Duplicar líneas |
+| `Ctrl+F` / `Ctrl+H` | Buscar / reemplazar en el archivo |
+| `F3` / `Mayús+F3` | Siguiente / anterior coincidencia |
+| `Ctrl+Mayús+F` | Buscar en el proyecto |
+| `Ctrl+G` | Ir a línea |
+| `F12` | Ir a definición |
+| `Mayús+F12` | Referencias |
+| `Alt+←` / `Alt+→` | Atrás / adelante |
+| `F2` | Renombrar símbolo |
+| `Ctrl+Espacio` | Autocompletar |
+| `Mayús+Alt+F` | Formatear documento |
+| `Ctrl+Mayús+D` | Dividir el editor |
+| `Ctrl+B` | Mostrar u ocultar el lateral |
+| `Ctrl+Mayús+E` | Explorador |
+| `Ctrl+Mayús+G` | Git |
+| `Ctrl+L` | Chat |
+| `Ctrl+J` | Terminal |
+| `Ctrl+,` | Ajustes de apariencia |
+| `F6` / `Mayús+F6` | Zona siguiente / anterior |
+| `Ctrl+1` / `Ctrl+0` | Editor / lateral |
+| `Alt` | Barra de menús |
+
+## Dónde guarda Forja sus cosas
+
+- **Ajustes**: `%APPDATA%\forja\ajustes.json` (apariencia, diseños propios, proveedores, posición de la ventana, avisos silenciados). Si el archivo se estropea, Forja arranca con los ajustes de fábrica y no lo sobrescribe hasta que guardes algo.
+- **Servidores de lenguaje propios**: `%APPDATA%\forja\lsp.toml`.
+- **Claves de IA**: Administrador de credenciales de Windows, con nombres `forja/key/<proveedor>`. Se pueden ver o borrar desde el Panel de control.
+
+## Problemas frecuentes
+
+- **No autocompleta ni marca errores**: mira la barra de estado. Si dice que no hay servidor, instala el del lenguaje y comprueba que su orden funciona en una consola (o ponla en `lsp.toml`).
+- **El chat no responde**: revisa en Ajustes › Modelos y API keys que la clave está guardada y es de ese proveedor (Forja avisa si no lo parece) y pulsa «Cargar modelos» para probarla.
+- **Un archivo sale en solo lectura**: tiene bytes que no son texto. Lee el aviso de arriba del editor antes de pulsar «Editar igualmente».
+- **El menú Tareas está vacío**: abre la carpeta del proyecto (la que tiene `pubspec.yaml`, `gradlew`, `Cargo.toml` o `package.json`), no una subcarpeta.
+- **Un archivo cambió fuera y no se ve**: Forja mira el disco al volver a la ventana. El botón de flechas del explorador vuelve a leer las carpetas.

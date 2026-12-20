@@ -162,6 +162,8 @@ struct Doc {
     mtime: Option<std::time::SystemTime>,
     /// Cambió en disco mientras tenía cambios sin guardar aquí.
     conflict: bool,
+    /// Es la guía de F1: se lee, no se edita ni se guarda.
+    help: bool,
 }
 
 fn mtime(path: &Path) -> Option<std::time::SystemTime> {
@@ -216,7 +218,7 @@ impl Doc {
     fn new(path: PathBuf, text: &str, disk: Disk, readonly: Option<Warn>) -> Doc {
         let mtime = mtime(&path);
         let text = Buffer::new(text);
-        Doc { path, text, readonly, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal: None, preview_text: None, changed: false, mtime, conflict: false }
+        Doc { path, text, readonly, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal: None, preview_text: None, changed: false, mtime, conflict: false, help: false }
     }
 
     /// Cursor principal de la vista de la izquierda.
@@ -303,7 +305,25 @@ struct App {
     /// Para mirar los archivos del disco al volver a la ventana o cada poco mientras corre una tarea.
     focused: bool,
     last_check: f64,
+    /// Aviso en el centro de la ventana (archivo binario) y su casilla «No volver a mostrar».
+    modal: Option<Modal>,
+    modal_mute: bool,
+    /// Sitios (archivo, carácter) a los que volver con Alt+← y Alt+→.
+    back: Vec<(PathBuf, usize)>,
+    fwd: Vec<(PathBuf, usize)>,
+    /// Devolver el teclado al editor en el próximo frame: al cerrarse, un menú se lo queda para su botón.
+    editor_next: bool,
 }
+
+enum Modal {
+    /// Al abrir: el archivo aún no está en una pestaña.
+    Binary(PathBuf, String, Disk),
+    /// Al pulsar «Editar igualmente».
+    EditBinary(PathBuf),
+}
+
+/// La guía de F1, comprimida por build.rs.
+const HELP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ayuda.md.z"));
 
 /// Zonas de la ventana entre las que se salta con F6 / Mayús+F6.
 #[derive(PartialEq, Clone, Copy)]
@@ -324,6 +344,7 @@ enum Tab {
 }
 
 enum Page {
+    General,
     Look(look::Page),
     Models(ModelsPage),
     About,
@@ -436,6 +457,8 @@ enum Cmd {
     Split,
     Rename(String),
     References,
+    Back(bool),
+    Help(Option<&'static str>),
 }
 
 #[derive(PartialEq)]
@@ -508,12 +531,23 @@ fn read_dir_sorted(dir: &Path) -> Vec<(PathBuf, bool)> {
 
 impl App {
     fn open(&mut self, path: PathBuf) {
+        if self.docs.get(self.active).is_none_or(|d| d.path != path) {
+            self.mark();
+        }
+        self.show(path);
+    }
+
+    /// Lleva a la pestaña del archivo (abriéndolo si hace falta) sin apuntarlo en el historial de Alt+←.
+    fn show(&mut self, path: PathBuf) {
         self.settings_open = false; // abrir un archivo vuelve al editor
         if let Some(i) = self.docs.iter().position(|d| d.path == path) {
             self.active = i;
             return;
         }
         match disk::read(&path) {
+            Ok((text, disk, Some(Warn::Binary))) if !self.muted("binario") => {
+                (self.modal, self.modal_mute) = (Some(Modal::Binary(path, text, disk)), false);
+            }
             Ok((text, disk, warn)) => {
                 self.docs.push(Doc::new(path, &text, disk, warn));
                 self.active = self.docs.len() - 1;
@@ -522,8 +556,68 @@ impl App {
         }
     }
 
+    /// Cambia de pestaña apuntando de dónde se viene.
+    fn activate(&mut self, i: usize) {
+        if i != self.active {
+            self.mark();
+            self.active = i;
+        }
+    }
+
+    /// Apunta dónde está el cursor antes de un salto, para volver con Alt+←.
+    fn mark(&mut self) {
+        let Some(d) = self.docs.get(self.active) else { return };
+        let here = (d.path.clone(), d.cursor());
+        if self.back.last() != Some(&here) {
+            self.back.push(here);
+        }
+        // shortcut: las posiciones son caracteres y no siguen a las ediciones posteriores; si molesta, guardar línea y columna.
+        if self.back.len() > 100 {
+            self.back.remove(0);
+        }
+        self.fwd.clear();
+    }
+
+    /// Alt+← (`back`) o Alt+→: al sitio anterior o siguiente del historial.
+    fn go(&mut self, back: bool) {
+        let (from, to) = if back { (&mut self.back, &mut self.fwd) } else { (&mut self.fwd, &mut self.back) };
+        let Some((path, pos)) = from.pop() else { return };
+        if let Some(d) = self.docs.get(self.active) {
+            to.push((d.path.clone(), d.cursor()));
+        }
+        self.show(path.clone());
+        if let Some(d) = self.docs.get_mut(self.active).filter(|d| d.path == path) {
+            d.goto = Some(pos.min(d.text.len()));
+        }
+    }
+
+    fn muted(&self, warning: &str) -> bool {
+        self.settings.muted.iter().any(|m| m == warning)
+    }
+
+    /// F1: la guía en una pestaña de solo lectura, abierta en `section` (un título de la guía) si se da.
+    fn help(&mut self, section: Option<&str>) {
+        let i = match self.docs.iter().position(|d| d.help) {
+            Some(i) => i,
+            None => {
+                let text = miniz_oxide::inflate::decompress_to_vec(HELP).map(String::from_utf8);
+                let Ok(Ok(text)) = text else { return error("La ayuda está dañada dentro del programa.") };
+                let mut d = Doc::new(PathBuf::from("Ayuda de Forja"), &text, Disk::default(), None);
+                d.help = true;
+                self.docs.push(d);
+                self.docs.len() - 1
+            }
+        };
+        self.settings_open = false;
+        self.activate(i);
+        let d = &mut self.docs[i];
+        if let Some(p) = section.and_then(|s| forja_core::find_from(&d.text.rope, &format!("\n## {s}"), 0)) {
+            d.reveal = Some((p + 1, p + 1));
+        }
+    }
+
     fn save_active(&mut self) {
-        if let Some(d) = self.docs.get_mut(self.active) {
+        if let Some(d) = self.docs.get_mut(self.active).filter(|d| !d.help) {
             match d.save() {
                 Ok(()) => self.toasts.add(format!("Guardado {}", d.name())),
                 Err(e) => error(&format!("No se pudo guardar {}: {e}", d.path.display())),
@@ -584,8 +678,9 @@ impl App {
 
     /// Abre un archivo y pone el cursor en esa línea y columna (desde 0, columna en caracteres).
     fn open_at(&mut self, path: PathBuf, line: usize, col: usize) {
-        self.open(path);
-        if let Some(d) = self.docs.get_mut(self.active) {
+        self.mark();
+        self.open(path.clone());
+        if let Some(d) = self.docs.get_mut(self.active).filter(|d| d.path == path) {
             d.goto = Some(line_col(&d.text.rope, line, col));
         }
     }
@@ -716,8 +811,9 @@ impl App {
                     }
                 }
                 Event::Definition(path, pos) => {
-                    self.open(path);
-                    if let Some(d) = self.docs.get_mut(self.active) {
+                    self.mark();
+                    self.open(path.clone());
+                    if let Some(d) = self.docs.get_mut(self.active).filter(|d| d.path == path) {
                         d.goto = Some(from_lsp(&d.text.rope, pos));
                     }
                 }
@@ -1311,11 +1407,22 @@ impl App {
         // Teclado para todo: pestañas, zonas (F6) y la barra de menús con Alt.
         let n = self.docs.len();
         if pressed(K::new(cs, Key::Tab)) || pressed(K::new(M::COMMAND, Key::PageUp)) {
-            if n > 0 { (self.active, self.zone_req) = ((self.active + n - 1) % n, Some(Zone::Editor)) }
+            if n > 0 {
+                self.activate((self.active + n - 1) % n);
+                self.zone_req = Some(Zone::Editor);
+            }
         }
         if pressed(K::new(M::COMMAND, Key::Tab)) || pressed(K::new(M::COMMAND, Key::PageDown)) {
-            if n > 0 { (self.active, self.zone_req) = ((self.active + 1) % n, Some(Zone::Editor)) }
+            if n > 0 {
+                self.activate((self.active + 1) % n);
+                self.zone_req = Some(Zone::Editor);
+            }
         }
+        // Atrás y adelante también con los botones laterales del ratón.
+        let (mouse_back, mouse_fwd) = ctx.input(|i| (i.pointer.button_pressed(egui::PointerButton::Extra1), i.pointer.button_pressed(egui::PointerButton::Extra2)));
+        if pressed(K::new(M::ALT, Key::ArrowLeft)) || mouse_back { self.go(true) }
+        if pressed(K::new(M::ALT, Key::ArrowRight)) || mouse_fwd { self.go(false) }
+        if pressed(K::new(M::NONE, Key::F1)) { self.help(None) }
         if pressed(K::new(M::SHIFT, Key::F6)) { self.cycle_zone(false) }
         if pressed(K::new(M::NONE, Key::F6)) { self.cycle_zone(true) }
         if pressed(K::new(M::COMMAND, Key::Num1)) { self.zone_req = Some(Zone::Editor) }
@@ -1387,6 +1494,63 @@ impl App {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// Aviso en el centro que tapa la ventana hasta que se elige: archivo binario al abrirlo o al ir a editarlo.
+    fn modal_ui(&mut self, ctx: &egui::Context) {
+        let Some(m) = &self.modal else { return };
+        let (path, title, body, safe, risky, key) = match m {
+            Modal::Binary(p, ..) => (p, "Este archivo es binario", "No es texto: es un programa, una imagen, un archivo comprimido o algo parecido. Se puede mirar en solo lectura, pero lo que veas no tendrá mucho sentido.", "No abrir", "Abrir en solo lectura", "binario"),
+            Modal::EditBinary(p) => (p, "¿Editar un archivo binario?", "Si lo cambias y lo guardas como texto, lo más probable es que se corrompa y deje de funcionar. Haz una copia antes si lo necesitas.", "Seguir en solo lectura", "Entiendo que puedo corromperlo", "editar-binario"),
+        };
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let mut answer = None;
+        let shown = egui::Modal::new(egui::Id::unique("aviso")).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(ph::WARNING_OCTAGON).size(30.0).color(ui.visuals().error_fg_color));
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new(title).size(18.0).strong());
+                    ui.weak(&name);
+                });
+            });
+            ui.add_space(10.0);
+            ui.label(body);
+            ui.add_space(14.0);
+            ui.checkbox(&mut self.modal_mute, "No volver a mostrar este aviso");
+            ui.add_space(10.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let risky_text = egui::RichText::new(risky).color(if key == "editar-binario" { ui.visuals().error_fg_color } else { ui.visuals().text_color() });
+                if ui.button(risky_text).clicked() { answer = Some(true) }
+                let s = ui.button(safe);
+                // El teclado empieza en la opción segura: Intro la elige.
+                if !ui.memory(|m| m.focused().is_some()) { s.request_focus() }
+                if s.clicked() { answer = Some(false) }
+            });
+        });
+        if shown.should_close() && answer.is_none() {
+            answer = Some(false); // Esc o clic fuera: lo seguro
+        }
+        let Some(yes) = answer else { return };
+        if self.modal_mute {
+            self.settings.muted.push(key.into());
+            if let Err(e) = self.settings.save() {
+                error(&format!("No se pudieron guardar los ajustes: {e}"));
+            }
+        }
+        match self.modal.take() {
+            Some(Modal::Binary(path, text, disk)) if yes => {
+                self.mark();
+                self.docs.push(Doc::new(path, &text, disk, Some(Warn::Binary)));
+                self.active = self.docs.len() - 1;
+            }
+            Some(Modal::EditBinary(path)) if yes => {
+                if let Some(d) = self.docs.iter_mut().find(|d| d.path == path) {
+                    d.readonly = None;
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1469,11 +1633,14 @@ impl App {
             // Desde la paleta, «Ir a línea» abre el cuadro para escribir el número.
             Cmd::Line(usize::MAX, _) => self.palette = Some(Palette::new(Mode::Line, String::new())),
             Cmd::Line(l, c) => {
+                self.mark();
                 if let Some(d) = self.docs.get_mut(self.active) {
                     d.goto = Some(line_col(&d.text.rope, l, c));
                 }
             }
             Cmd::Rename(name) => self.request(Req::Rename(name)),
+            Cmd::Back(back) => self.go(back),
+            Cmd::Help(section) => self.help(section),
             Cmd::References => self.request(Req::References),
             Cmd::Split => self.split = if self.split.is_some() { None } else { Some(self.active) },
             Cmd::Find(replace) => {
@@ -1511,6 +1678,10 @@ impl App {
             (ph::ARROW_UP, "Git: push", "", Cmd::Push),
             (ph::PALETTE, "Ajustes: apariencia", "Ctrl+,", Cmd::Look),
             (ph::KEY, "Ajustes: modelos y API keys", "", Cmd::Models),
+            (ph::ARROW_LEFT, "Atrás", "Alt+←", Cmd::Back(true)),
+            (ph::ARROW_RIGHT, "Adelante", "Alt+→", Cmd::Back(false)),
+            (ph::QUESTION, "Ayuda: guía de Forja", "F1", Cmd::Help(None)),
+            (ph::KEYBOARD, "Ayuda: atajos de teclado", "", Cmd::Help(Some("Atajos de teclado"))),
         ]
         .into_iter()
         .map(|(i, n, k, c)| (format!("{i}  {n}"), k, c))
@@ -2000,6 +2171,9 @@ impl App {
         ui.horizontal(|ui| {
             ui.heading("Ajustes");
             ui.add_space(16.0);
+            if ui.selectable_label(matches!(page, Page::General), "General").clicked() {
+                page = Page::General;
+            }
             if ui.selectable_label(matches!(page, Page::Look(_)), "Apariencia").clicked() && !matches!(page, Page::Look(_)) {
                 page = Page::Look(look::Page::new(&self.settings, ui.visuals().dark_mode));
             }
@@ -2017,6 +2191,29 @@ impl App {
         });
         ui.separator();
         match &mut page {
+            Page::General => {
+                ui.strong("Avisos");
+                let names = [("binario", "Aviso al abrir un archivo binario"), ("editar-binario", "Aviso antes de editar un archivo binario")];
+                let mut unmute = None;
+                for (key, name) in names {
+                    ui.horizontal(|ui| {
+                        if self.muted(key) {
+                            ui.label(format!("{name}: no se muestra"));
+                            if ui.button("Volver a mostrarlo").clicked() {
+                                unmute = Some(key);
+                            }
+                        } else {
+                            ui.weak(format!("{name}: se muestra"));
+                        }
+                    });
+                }
+                if let Some(k) = unmute {
+                    self.settings.muted.retain(|m| m != k);
+                    if let Err(e) = self.settings.save() {
+                        error(&format!("No se pudieron guardar los ajustes: {e}"));
+                    }
+                }
+            }
             Page::Look(p) => {
                 if look::page(ui, p, &mut self.settings) {
                     look::apply(ui.ctx(), &self.settings);
@@ -2100,6 +2297,14 @@ impl App {
 
     /// Salta a la siguiente (o anterior) coincidencia desde el cursor.
     fn find_step(&mut self, forward: bool) {
+        // Al historial solo el sitio de antes de empezar a saltar entre coincidencias, no cada una.
+        let on_hit = self.docs.get(self.active).zip(self.find.as_ref()).is_some_and(|(d, f)| {
+            let s = d.text.primary(0);
+            f.hits.contains(&(s.start(), s.end())) || d.reveal.is_some()
+        });
+        if !on_hit {
+            self.mark();
+        }
         let (Some(f), Some(d)) = (self.find.as_mut(), self.docs.get_mut(self.active)) else { return };
         if f.hits.is_empty() {
             return;
@@ -2271,6 +2476,9 @@ impl eframe::App for App {
         if running {
             ctx.request_repaint_after(std::time::Duration::from_secs(2));
         }
+        if std::mem::take(&mut self.editor_next) {
+            self.zone_req = Some(Zone::Editor);
+        }
         self.find_update();
         self.agent_runs();
         self.chat_events();
@@ -2278,9 +2486,10 @@ impl eframe::App for App {
         self.handle_lsp();
         self.popup_keys(ctx);
         // Atajos antes que la paleta: si la abren, se dibuja ya en este frame y no se pierde la primera tecla.
-        if self.palette.is_none() {
+        if self.palette.is_none() && self.modal.is_none() {
             self.shortcuts(ctx);
         }
+        self.modal_ui(ctx);
         self.palette_ui(ctx);
         self.diff_window(ctx);
 
@@ -2290,34 +2499,80 @@ impl eframe::App for App {
         egui::Panel::top("menu").frame(bar_frame).show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 let archivo = ui.menu_button("Archivo", |ui| {
-                    if ui.button(format!("{}  {}", ph::FOLDER_OPEN, "Abrir carpeta…  Ctrl+Mayús+O")).clicked() { self.open_folder_dialog() }
-                    if ui.button(format!("{}  {}", ph::FILE_PLUS, "Abrir archivo…  Ctrl+O")).clicked() { self.open_file_dialog() }
-                    if ui.button(format!("{}  {}", ph::FILES, "Ir a archivo…  Ctrl+P")).clicked() { self.exec(Cmd::GoToFile) }
-                    if ui.button(format!("{}  {}", ph::FLOPPY_DISK, "Guardar  Ctrl+S")).clicked() { self.save_active() }
-                    if ui.button(format!("{}  {}", ph::X, "Cerrar pestaña  Ctrl+W")).clicked() && !self.docs.is_empty() {
-                        self.close(self.active)
-                    }
+                    if item(ui, ph::FOLDER_OPEN, "Abrir carpeta…", "Ctrl+Mayús+O") { self.open_folder_dialog() }
+                    if item(ui, ph::FILE_PLUS, "Abrir archivo…", "Ctrl+O") { self.open_file_dialog() }
+                    if item(ui, ph::FILES, "Ir a archivo…", "Ctrl+P") { self.exec(Cmd::GoToFile) }
+                    if item(ui, ph::FLOPPY_DISK, "Guardar", "Ctrl+S") { self.save_active() }
+                    if item(ui, ph::X, "Cerrar pestaña", "Ctrl+W") { self.exec(Cmd::Close) }
                 });
                 self.take_focus(Zone::Menu, &archivo.response);
+                // Las órdenes del editor llegan como si se hubieran pulsado sus teclas: hacen lo mismo y no hay
+                // que repetir su código. Pegar pide el portapapeles a la ventana y llega en el próximo frame.
+                let mut keys: Option<egui::Event> = None;
+                let key = |k, m| Some(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: m });
+                use egui::{Key as Kk, Modifiers as Mm};
+                let editar = ui.menu_button("Editar", |ui| {
+                    if item(ui, ph::ARROW_COUNTER_CLOCKWISE, "Deshacer", "Ctrl+Z") { keys = key(Kk::Z, Mm::COMMAND) }
+                    if item(ui, ph::ARROW_CLOCKWISE, "Rehacer", "Ctrl+Y") { keys = key(Kk::Y, Mm::COMMAND) }
+                    ui.separator();
+                    if item(ui, ph::SCISSORS, "Cortar", "Ctrl+X") { keys = Some(egui::Event::Cut) }
+                    if item(ui, ph::COPY, "Copiar", "Ctrl+C") { keys = Some(egui::Event::Copy) }
+                    if item(ui, ph::CLIPBOARD_TEXT, "Pegar", "Ctrl+V") {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                        self.editor_next = true;
+                    }
+                    ui.separator();
+                    if item(ui, ph::MAGNIFYING_GLASS, "Buscar en el archivo", "Ctrl+F") { self.exec(Cmd::Find(false)) }
+                    if item(ui, ph::SWAP, "Reemplazar en el archivo", "Ctrl+H") { self.exec(Cmd::Find(true)) }
+                    if item(ui, ph::FOLDER_SIMPLE, "Buscar y reemplazar en el proyecto", "Ctrl+Mayús+F") { self.exec(Cmd::Show(Tab::Search)) }
+                });
+                let seleccion = ui.menu_button("Selección", |ui| {
+                    if item(ui, ph::SELECTION_ALL, "Seleccionar todo", "Ctrl+A") { keys = key(Kk::A, Mm::COMMAND) }
+                    if item(ui, ph::SELECTION_PLUS, "Añadir la siguiente coincidencia", "Ctrl+D") { keys = key(Kk::D, Mm::COMMAND) }
+                    if item(ui, ph::ARROW_LINE_UP, "Añadir cursor arriba", "Ctrl+Alt+↑") { keys = key(Kk::ArrowUp, Mm::COMMAND | Mm::ALT) }
+                    if item(ui, ph::ARROW_LINE_DOWN, "Añadir cursor abajo", "Ctrl+Alt+↓") { keys = key(Kk::ArrowDown, Mm::COMMAND | Mm::ALT) }
+                    if item(ui, ph::CURSOR_TEXT, "Un solo cursor", "Esc") { keys = key(Kk::Escape, Mm::NONE) }
+                    ui.separator();
+                    if item(ui, ph::ARROW_UP, "Subir líneas", "Alt+↑") { keys = key(Kk::ArrowUp, Mm::ALT) }
+                    if item(ui, ph::ARROW_DOWN, "Bajar líneas", "Alt+↓") { keys = key(Kk::ArrowDown, Mm::ALT) }
+                    if item(ui, ph::COPY_SIMPLE, "Duplicar líneas", "Mayús+Alt+↓") { keys = key(Kk::ArrowDown, Mm::ALT | Mm::SHIFT) }
+                });
+                if let Some(e) = keys {
+                    ui.input_mut(|i| i.events.push(e));
+                    (self.zone_req, self.editor_next) = (Some(Zone::Editor), true);
+                    ui.ctx().request_repaint();
+                }
+                let ver = ui.menu_button("Ver", |ui| {
+                    if item(ui, ph::COMMAND, "Paleta de comandos", "Ctrl+Mayús+P") { self.palette = Some(Palette::new(Mode::Commands, String::new())) }
+                    ui.separator();
+                    if item(ui, ph::FILES, "Explorador", "Ctrl+Mayús+E") { self.exec(Cmd::Show(Tab::Files)) }
+                    if item(ui, ph::MAGNIFYING_GLASS, "Buscar en el proyecto", "Ctrl+Mayús+F") { self.exec(Cmd::Show(Tab::Search)) }
+                    if item(ui, ph::GIT_BRANCH, "Git", "Ctrl+Mayús+G") { self.exec(Cmd::Show(Tab::Git)) }
+                    ui.separator();
+                    if item(ui, ph::SIDEBAR_SIMPLE, "Mostrar/ocultar barra lateral", "Ctrl+B") { self.exec(Cmd::Sidebar) }
+                    if item(ui, ph::CHAT_CIRCLE_DOTS, "Mostrar/ocultar chat", "Ctrl+L") { self.exec(Cmd::Chat) }
+                    if item(ui, ph::TERMINAL_WINDOW, "Mostrar/ocultar terminal", "Ctrl+J") { self.exec(Cmd::Terminal) }
+                    if item(ui, ph::WARNING, "Mostrar/ocultar problemas", "") { self.problems = !self.problems }
+                    if item(ui, ph::COLUMNS, "Dividir el editor", "Ctrl+Mayús+D") { self.exec(Cmd::Split) }
+                    ui.separator();
+                    if item(ui, ph::PALETTE, "Apariencia", "Ctrl+,") { self.exec(Cmd::Look) }
+                });
+                let ir = ui.menu_button("Ir", |ui| {
+                    if item(ui, ph::ARROW_LEFT, "Atrás", "Alt+←") { self.go(true) }
+                    if item(ui, ph::ARROW_RIGHT, "Adelante", "Alt+→") { self.go(false) }
+                    ui.separator();
+                    if item(ui, ph::FILES, "Ir a archivo…", "Ctrl+P") { self.exec(Cmd::GoToFile) }
+                    if item(ui, ph::HASH, "Ir a línea…", "Ctrl+G") { self.palette = Some(Palette::new(Mode::Line, String::new())) }
+                    if item(ui, ph::CROSSHAIR, "Ir a definición", "F12") { self.request(Req::Definition) }
+                    if item(ui, ph::LIST_MAGNIFYING_GLASS, "Buscar referencias", "Mayús+F12") { self.exec(Cmd::References) }
+                    ui.separator();
+                    if item(ui, ph::CARET_RIGHT, "Pestaña siguiente", "Ctrl+Tab") && !self.docs.is_empty() { self.activate((self.active + 1) % self.docs.len()) }
+                    if item(ui, ph::CARET_LEFT, "Pestaña anterior", "Ctrl+Mayús+Tab") && !self.docs.is_empty() { self.activate((self.active + self.docs.len() - 1) % self.docs.len()) }
+                });
                 let codigo = ui.menu_button("Código", |ui| {
-                    if ui.button(format!("{}  {}", ph::BRACKETS_CURLY, "Autocompletar  Ctrl+Espacio")).clicked() { self.request(Req::Completion) }
-                    if ui.button(format!("{}  {}", ph::CROSSHAIR, "Ir a definición  F12")).clicked() { self.request(Req::Definition) }
-                    if ui.button(format!("{}  Buscar referencias  Mayús+F12", ph::LIST_MAGNIFYING_GLASS)).clicked() { self.exec(Cmd::References) }
-                    if ui.button(format!("{}  Renombrar símbolo  F2", ph::PENCIL_SIMPLE)).clicked() { self.start_rename() }
-                    if ui.button(format!("{}  {}", ph::TEXT_ALIGN_LEFT, "Formatear documento  Mayús+Alt+F")).clicked() { self.request(Req::Format) }
-                    ui.separator();
-                    if ui.button(format!("{}  Buscar en el archivo  Ctrl+F", ph::MAGNIFYING_GLASS)).clicked() { self.exec(Cmd::Find(false)) }
-                    if ui.button(format!("{}  Reemplazar en el archivo  Ctrl+H", ph::SWAP)).clicked() { self.exec(Cmd::Find(true)) }
-                    if ui.button(format!("{}  Dividir el editor  Ctrl+Mayús+D", ph::COLUMNS)).clicked() { self.exec(Cmd::Split) }
-                    if ui.button(format!("{}  Ir a línea…  Ctrl+G", ph::ARROW_RIGHT)).clicked() {
-                        self.palette = Some(Palette::new(Mode::Line, String::new()));
-                    }
-                    ui.separator();
-                    if ui.button(format!("{}  {}", ph::MAGNIFYING_GLASS, "Buscar en el proyecto  Ctrl+Mayús+F")).clicked() { self.exec(Cmd::Show(Tab::Search)) }
-                    if ui.button(format!("{}  {}", ph::GIT_BRANCH, "Git  Ctrl+Mayús+G")).clicked() { self.exec(Cmd::Show(Tab::Git)) }
-                    if ui.button(format!("{}  {}", ph::COMMAND, "Paleta de comandos  Ctrl+Mayús+P")).clicked() {
-                        self.palette = Some(Palette::new(Mode::Commands, String::new()));
-                    }
+                    if item(ui, ph::BRACKETS_CURLY, "Autocompletar", "Ctrl+Espacio") { self.request(Req::Completion) }
+                    if item(ui, ph::PENCIL_SIMPLE, "Renombrar símbolo", "F2") { self.start_rename() }
+                    if item(ui, ph::TEXT_ALIGN_LEFT, "Formatear documento", "Mayús+Alt+F") { self.request(Req::Format) }
                 });
                 if ui.button("Chat").on_hover_text("Chat con el modelo que elijas (Ctrl+L)").clicked() {
                     self.chat.open = !self.chat.open;
@@ -2338,15 +2593,27 @@ impl eframe::App for App {
                     }
                 });
                 let ajustes = ui.menu_button("Ajustes", |ui| {
+                    if item(ui, ph::GEAR, "General", "") { (self.settings_open, self.page) = (true, Some(Page::General)) }
                     if ui.button(format!("{}  {}", ph::PALETTE, "Apariencia  Ctrl+,")).clicked() { self.exec(Cmd::Look) }
                     if ui.button(format!("{}  {}", ph::KEY, "Modelos y API keys")).clicked() { self.exec(Cmd::Models) }
                     if ui.button(format!("{}  Acerca de y licencias", ph::INFO)).clicked() {
                         (self.settings_open, self.page) = (true, Some(Page::About));
                     }
                 });
+                let ayuda = ui.menu_button("Ayuda", |ui| {
+                    if item(ui, ph::QUESTION, "Guía de Forja", "F1") { self.help(None) }
+                    if item(ui, ph::KEYBOARD, "Atajos de teclado", "") { self.help(Some("Atajos de teclado")) }
+                    ui.separator();
+                    if item(ui, ph::INFO, "Acerca de y licencias", "") { (self.settings_open, self.page) = (true, Some(Page::About)) }
+                });
+                // Atrás y adelante, a la derecha de los menús.
+                ui.add_space(8.0);
+                let (b, f) = (!self.back.is_empty(), !self.fwd.is_empty());
+                if ui.add_enabled_ui(b, |ui| parts::icon_button(ui, ph::ARROW_LEFT, "Atrás (Alt+←)")).inner.clicked() { self.go(true) }
+                if ui.add_enabled_ui(f, |ui| parts::icon_button(ui, ph::ARROW_RIGHT, "Adelante (Alt+→)")).inner.clicked() { self.go(false) }
                 // Esc cierra el menú abierto y deja el foco en su botón, para seguir con ← → e Intro.
                 let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                for m in [&archivo, &codigo, &tareas, &ajustes] {
+                for m in [&archivo, &editar, &seleccion, &ver, &ir, &codigo, &tareas, &ajustes, &ayuda] {
                     if esc && m.inner.is_some() {
                         m.response.request_focus();
                     }
@@ -2494,7 +2761,7 @@ impl eframe::App for App {
                 ui.centered_and_justified(|ui| ui.label("Ctrl+Mayús+O abre una carpeta · Ctrl+P va a un archivo · Ctrl+Mayús+P muestra todas las órdenes"));
                 return;
             }
-            let mut close = None;
+            let (mut close, mut switch) = (None, None);
             egui::ScrollArea::horizontal().id_salt("pestanas").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -2503,11 +2770,12 @@ impl eframe::App for App {
                         if x {
                             close = Some(i);
                         } else if r.clicked() {
-                            self.active = i;
+                            switch = Some(i);
                         }
                     }
                 });
             });
+            if let Some(i) = switch { self.activate(i) }
             if let Some(i) = close { self.close(i) }
             let line = ui.available_rect_before_wrap();
             ui.painter().hline(line.x_range(), line.top(), egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color));
@@ -2541,7 +2809,11 @@ impl eframe::App for App {
                         };
                         ui.colored_label(color, msg);
                         if ui.button("Editar igualmente").on_hover_text("Quita la solo lectura de este archivo").clicked() {
-                            d.readonly = None;
+                            if d.readonly == Some(Warn::Binary) && !self.settings.muted.iter().any(|m| m == "editar-binario") {
+                                (self.modal, self.modal_mute) = (Some(Modal::EditBinary(d.path.clone())), false);
+                            } else {
+                                d.readonly = None;
+                            }
                         }
                     });
                 });
@@ -2556,7 +2828,9 @@ impl eframe::App for App {
             }
             let (marks, current) = self.find.as_ref().map_or((&[][..], None), |f| (&f.hits[..], f.hits.get(f.current).copied()));
             let marks = marks.to_vec();
-            if let Some(j) = self.split.filter(|&j| j < self.docs.len()) {
+            if let Some(d) = self.docs.get_mut(self.active).filter(|d| d.help) {
+                help_view(ui, d, &mut self.md);
+            } else if let Some(j) = self.split.filter(|&j| j < self.docs.len()) {
                 // Editor dividido: el activo a la izquierda y otro (o el mismo) a la derecha.
                 let names: Vec<String> = self.docs.iter().map(|d| d.name()).collect();
                 let mut pick = j;
@@ -2662,6 +2936,57 @@ impl eframe::App for App {
         // La petición de foco dura un frame: si su zona no se dibujó (sin archivos, panel cerrado), se olvida.
         self.zone_req = None;
     }
+}
+
+/// Entrada de menú con su icono y, a la derecha y atenuado, su atajo.
+fn item(ui: &mut egui::Ui, icon: &str, text: &str, keys: &str) -> bool {
+    let b = egui::Button::new(format!("{icon}  {text}")).shortcut_text(keys);
+    ui.add(b).clicked()
+}
+
+/// La guía de F1: índice de sus apartados (`## `) a la izquierda y el texto formateado a la derecha. Ctrl+F busca
+/// en el texto de la pestaña y cada coincidencia lleva a su apartado.
+fn help_view(ui: &mut egui::Ui, d: &mut Doc, md: &mut egui_commonmark::CommonMarkCache) {
+    if d.preview_text.is_none() {
+        d.preview_text = Some((d.text.version, 0, d.text.rope.to_string()));
+    }
+    let text = &d.preview_text.as_ref().unwrap().2;
+    // Apartados: (byte donde empieza, título).
+    let mut parts = vec![(0, text.lines().next().unwrap_or("").trim_start_matches("# ").to_owned())];
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if let Some(t) = line.strip_prefix("## ") {
+            parts.push((at, t.trim().to_owned()));
+        }
+        at += line.len();
+    }
+    let section = |byte: usize| parts.iter().rposition(|p| p.0 <= byte).unwrap_or(0);
+    let mut target = d.reveal.take().map(|(a, b)| {
+        d.text.select(0, a, b);
+        section(d.text.rope.char_to_byte(a))
+    });
+    let current = section(d.text.rope.char_to_byte(d.cursor()));
+    egui::Panel::left("ayuda-indice").resizable(false).default_size(230.0).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("ayuda-indice").show(ui, |ui| {
+            for (i, (start, title)) in parts.iter().enumerate() {
+                if ui.selectable_label(i == current, title).clicked() {
+                    target = Some(i);
+                    let c = d.text.rope.byte_to_char(*start);
+                    d.text.select(0, c, c);
+                }
+            }
+        });
+    });
+    egui::ScrollArea::vertical().id_salt("ayuda").auto_shrink(false).show(ui, |ui| {
+        ui.set_max_width(780.0); // líneas cortas, que se leen mejor
+        for (i, (start, _)) in parts.iter().enumerate() {
+            let end = parts.get(i + 1).map_or(text.len(), |p| p.0);
+            let r = ui.scope(|ui| egui_commonmark::CommonMarkViewer::new().show(ui, md, &text[*start..end])).response;
+            if target == Some(i) {
+                ui.scroll_to_rect(r.rect, Some(egui::Align::TOP));
+            }
+        }
+    });
 }
 
 fn severity_color(s: u8) -> egui::Color32 {

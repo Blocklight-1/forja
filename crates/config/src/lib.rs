@@ -238,6 +238,8 @@ pub struct Settings {
     /// Dónde estaba la ventana al cerrar, como la da Windows: `[maximizada, izquierda, arriba, derecha, abajo]`
     /// (el rectángulo es el de la ventana sin maximizar, en píxeles del escritorio).
     pub window: Option<[i32; 5]>,
+    /// Avisos que se pidió no volver a mostrar ("binario", "editar-binario"); se reactivan en Ajustes › General.
+    pub muted: Vec<String>,
 }
 
 impl Settings {
