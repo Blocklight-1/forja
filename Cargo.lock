@@ -1339,6 +1339,7 @@ dependencies = [
  "forja-tasks",
  "ignore",
  "miniz_oxide 0.8.9",
+ "png",
  "raw-window-handle",
  "regex",
  "rfd",

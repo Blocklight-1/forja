@@ -240,6 +240,26 @@ pub struct Settings {
     pub window: Option<[i32; 5]>,
     /// Avisos que se pidió no volver a mostrar ("binario", "editar-binario"); se reactivan en Ajustes › General.
     pub muted: Vec<String>,
+    /// Lo último abierto, lo más reciente primero (para la bienvenida).
+    pub recent_folders: Vec<PathBuf>,
+    pub recent_files: Vec<PathBuf>,
+    /// Carpeta y pestañas al cerrar, para reabrirlas.
+    pub session: Session,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Default, Debug)]
+#[serde(default)]
+pub struct Session {
+    pub root: Option<PathBuf>,
+    pub files: Vec<PathBuf>,
+    pub active: usize,
+}
+
+/// Pone `p` el primero de la lista de recientes (sin repetirlo) y deja como mucho 10.
+pub fn remember(list: &mut Vec<PathBuf>, p: &std::path::Path) {
+    list.retain(|q| q != p);
+    list.insert(0, p.to_path_buf());
+    list.truncate(10);
 }
 
 impl Settings {
@@ -293,6 +313,12 @@ mod tests {
         assert_eq!((s.context_of("P", "m"), s.context_of("P", "otro")), (32_000, DEFAULT_CONTEXT));
         s.context.insert("P/m".into(), 1_000_000);
         assert_eq!(s.context_of("P", "m"), 1_000_000);
+        let mut r = Vec::new();
+        for p in ["a", "b", "a"].iter().chain(["c"; 12].iter()) {
+            remember(&mut r, std::path::Path::new(p));
+        }
+        assert_eq!(r.len(), 3, "sin repetidos");
+        assert_eq!(r[..2], [PathBuf::from("c"), PathBuf::from("a")]);
         assert!(PRESETS.iter().any(|p| p.0 == "NVIDIA NIM" && p.2.starts_with("https://")));
     }
 }

@@ -73,7 +73,8 @@ pub fn header(ui: &mut egui::Ui, icon: &str, title: &str, buttons: impl FnOnce(&
 /// Pestaña de la barra lateral (Archivos, Buscar, Git): icono, texto y subrayado de acento que crece.
 pub fn side_tab(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -> Response {
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let galley = ui.painter().layout_no_wrap(format!("{icon} {label}"), font, Color32::PLACEHOLDER);
+    let text = if label.is_empty() { icon.to_owned() } else { format!("{icon} {label}") };
+    let galley = ui.painter().layout_no_wrap(text, font, Color32::PLACEHOLDER);
     let size = galley.size() + Vec2::new(14.0, 10.0);
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
     focus_ring(ui, &r, rect);
@@ -171,26 +172,49 @@ pub fn file_tab(ui: &mut egui::Ui, path: &Path, name: &str, selected: bool, dirt
     (r.on_hover_text(path.display().to_string()), close_clicked)
 }
 
-/// Avisos breves en la esquina inferior derecha que aparecen y se desvanecen.
+/// Avisos breves en la esquina inferior derecha que aparecen y se desvanecen. Los errores duran más y todo queda
+/// en `log` para la campana de la barra de estado.
 #[derive(Default)]
-pub struct Toasts(Vec<(String, Option<f64>)>);
+pub struct Toasts {
+    live: Vec<(String, Option<f64>, bool)>,
+    /// Lo avisado en esta sesión, lo último al final: (texto, es un error).
+    pub log: Vec<(String, bool)>,
+    /// Hay avisos que aún no se han mirado en la campana.
+    pub unread: bool,
+}
 
 const TOAST_SECS: f64 = 2.6;
+const ERROR_SECS: f64 = 7.0;
 
 impl Toasts {
     /// La hora de inicio se pone al dibujarlo, en este mismo frame.
     pub fn add(&mut self, msg: impl Into<String>) {
-        self.0.push((msg.into(), None));
+        self.push(msg.into(), false);
+    }
+
+    /// Un fallo: sale en rojo, dura más y marca la campana.
+    pub fn error(&mut self, msg: impl Into<String>) {
+        self.push(msg.into(), true);
+    }
+
+    fn push(&mut self, msg: String, err: bool) {
+        self.log.push((msg.clone(), err));
+        if self.log.len() > 200 {
+            self.log.remove(0);
+        }
+        self.unread = true;
+        self.live.push((msg, None, err));
     }
 
     pub fn show(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         let fade = ctx.style_of(ctx.theme()).animation_time as f64 * 2.0;
-        for t in &mut self.0 {
+        for t in &mut self.live {
             t.1.get_or_insert(now);
         }
-        self.0.retain(|(_, t0)| now - t0.unwrap_or(now) < TOAST_SECS + fade);
-        if self.0.is_empty() {
+        let secs = |err: bool| if err { ERROR_SECS } else { TOAST_SECS };
+        self.live.retain(|(_, t0, err)| now - t0.unwrap_or(now) < secs(*err) + fade);
+        if self.live.is_empty() {
             return;
         }
         egui::Area::new(Id::unique("avisos"))
@@ -198,22 +222,24 @@ impl Toasts {
             .order(egui::Order::Tooltip)
             .interactable(false)
             .show(ctx, |ui| {
-                for (msg, t0) in &self.0 {
+                for (msg, t0, err) in &self.live {
                     let age = now - t0.unwrap_or(now);
                     let alpha = if fade <= 0.0 {
                         1.0
                     } else if age < fade {
                         age / fade
                     } else {
-                        ((TOAST_SECS + fade - age) / fade).min(1.0)
+                        ((secs(*err) + fade - age) / fade).min(1.0)
                     };
                     ui.scope(|ui| {
                         ui.set_opacity(alpha.clamp(0.0, 1.0) as f32);
                         // Sube un poco mientras aparece.
                         ui.add_space(((1.0 - alpha.min(1.0)) * 8.0) as f32);
                         egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.set_max_width(420.0);
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(ph::CHECK_CIRCLE).color(accent(ui)));
+                                let (icon, color) = if *err { (ph::WARNING_CIRCLE, ui.visuals().error_fg_color) } else { (ph::CHECK_CIRCLE, accent(ui)) };
+                                ui.label(egui::RichText::new(icon).color(color));
                                 ui.label(msg);
                             });
                         });
@@ -221,6 +247,68 @@ impl Toasts {
                 }
             });
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    }
+}
+
+/// Campana de avisos: marcada con el acento mientras haya alguno sin mirar. Un clic abre o cierra la lista.
+pub fn bell(ui: &mut egui::Ui, t: &Toasts, open: &mut bool) -> Response {
+    let (icon, color) = if t.unread { (ph::BELL_RINGING, accent(ui)) } else { (ph::BELL, ui.visuals().weak_text_color()) };
+    let r = ui.add(egui::Button::new(egui::RichText::new(icon).color(color)).frame(false)).on_hover_text("Avisos");
+    if r.clicked() {
+        *open = !*open;
+    }
+    r
+}
+
+/// Lista de avisos encima de la campana; se cierra con Esc, con la campana o con un clic fuera.
+pub fn bell_list(ctx: &egui::Context, t: &mut Toasts, open: &mut bool, bell: Option<Rect>) {
+    if !*open {
+        return;
+    }
+    t.unread = false;
+    let r = egui::Area::new(Id::unique("lista-avisos")).anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-8.0, -30.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+      egui::Frame::popup(ui.style()).show(ui, |ui| {
+        ui.set_width(420.0);
+        ui.horizontal(|ui| {
+            ui.strong("Avisos");
+            if !t.log.is_empty() && ui.small_button("Borrar todos").clicked() {
+                t.log.clear();
+            }
+        });
+        if t.log.is_empty() {
+            ui.weak("No hay avisos.");
+        }
+        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            for (msg, err) in t.log.iter().rev() {
+                ui.horizontal_wrapped(|ui| {
+                    let (icon, color) = if *err { (ph::WARNING_CIRCLE, ui.visuals().error_fg_color) } else { (ph::CHECK_CIRCLE, ui.visuals().weak_text_color()) };
+                    ui.label(egui::RichText::new(icon).color(color));
+                    ui.label(msg);
+                });
+            }
+        });
+      });
+    });
+    let outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !r.response.rect.contains(p) && !bell.is_some_and(|b| b.contains(p))));
+    if outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        *open = false;
+    }
+}
+
+/// Un atajo dibujado como teclas: cada parte de «Ctrl+Mayús+P» en su tecla con canto inferior.
+pub fn keycap(ui: &mut egui::Ui, keys: &str) {
+    let v = ui.visuals().clone();
+    let font = FontId::proportional(ui.style().text_styles[&egui::TextStyle::Body].size * 0.86);
+    ui.spacing_mut().item_spacing.x = 3.0;
+    for k in keys.split('+') {
+        let g = ui.painter().layout_no_wrap(k.to_owned(), font.clone(), v.text_color());
+        let size = Vec2::new((g.size().x + 12.0).max(g.size().y + 8.0), g.size().y + 8.0);
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let rect = rect.translate(Vec2::new(0.0, -1.0));
+        let r = 4.0;
+        ui.painter().rect_filled(rect.translate(Vec2::new(0.0, 2.0)), r, v.widgets.noninteractive.bg_stroke.color);
+        ui.painter().rect(rect, r, v.extreme_bg_color, Stroke::new(1.0, v.widgets.noninteractive.bg_stroke.color), egui::StrokeKind::Inside);
+        ui.painter().galley(rect.center() - g.size() / 2.0, g, v.text_color());
     }
 }
 

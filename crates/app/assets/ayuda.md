@@ -12,6 +12,18 @@ Esta guía está en la columna de la derecha; a la izquierda tienes el índice. 
 - **Ver todas las órdenes**: `Ctrl+Mayús+P` abre la paleta de comandos. Escribe palabras sueltas: «git push», «terminal», «ajustes».
 - También puedes abrir un archivo o una carpeta arrastrándolo al icono de Forja o con `forja.exe ruta` desde la consola.
 
+## Bienvenida y sesión
+
+- Sin pestañas abiertas, el centro muestra la **bienvenida**: abrir carpeta o archivo, la guía, las carpetas y archivos recientes (un clic los abre) y los atajos principales.
+- Al cerrar Forja se guardan la carpeta y las pestañas abiertas. La próxima vez que la abras **sin nada más**, vuelven tal cual.
+- Si abres Forja con un archivo (doble clic en él, «Abrir con», o `forja.exe archivo`), se abre solo ese archivo, sin la sesión anterior. Con una carpeta, solo esa carpeta.
+- Con el lateral vacío (sin carpeta), sus dos botones abren una carpeta (`Ctrl+Mayús+O`) o un archivo (`Ctrl+O`).
+
+## Avisos y la campana
+
+- Los avisos breves («Guardado», «Renombrado»…) aparecen abajo a la derecha y se desvanecen. Los **errores** salen en rojo y duran más.
+- Todo queda en la **campana** de la esquina derecha de la barra de estado. Si hay avisos sin mirar, la campana cambia de icono y de color hasta que la abres. **Borrar todos** vacía la lista; Esc o un clic fuera la cierran.
+
 ## Pestañas y archivos
 
 - Cada archivo abierto es una pestaña arriba del editor. Un punto en la pestaña indica cambios sin guardar.
@@ -116,6 +128,12 @@ python = "pyright-langserver --stdio"
 - Con `flutter run` en marcha aparecen **Hot reload** y **Hot restart**. **Parar** termina el proceso; la X de su pestaña lo cierra.
 - Al cerrar Forja se cierran también todos los procesos que lanzó.
 
+## Esquema e historial del archivo
+
+- **Esquema** (icono de árbol en el lateral): las clases, funciones, métodos y variables del archivo activo, sangrados según dónde están. La fila del símbolo donde está el cursor va marcada y un clic lleva a él. Lo da el servidor de lenguaje: sin servidor no hay esquema.
+- **Historial** (icono de reloj en el lateral): los commits de git que tocaron el archivo activo, del más nuevo al más viejo, con fecha y autor; sigue al archivo aunque se haya renombrado. Un clic en uno muestra lo que cambió en ese archivo en ese commit. El botón de flechas lo vuelve a leer.
+- En el lateral solo la pestaña elegida lleva nombre; las demás lo muestran al pasar el ratón.
+
 ## Git
 
 - `Ctrl+Mayús+G` abre git en el lateral. Necesita `git` instalado en el equipo.
@@ -212,7 +230,7 @@ Ajustes › Apariencia (`Ctrl+,`):
 
 ## Dónde guarda Forja sus cosas
 
-- **Ajustes**: `%APPDATA%\forja\ajustes.json` (apariencia, diseños propios, proveedores, posición de la ventana, avisos silenciados). Si el archivo se estropea, Forja arranca con los ajustes de fábrica y no lo sobrescribe hasta que guardes algo.
+- **Ajustes**: `%APPDATA%\forja\ajustes.json` (apariencia, diseños propios, proveedores, posición de la ventana, avisos silenciados, recientes y la sesión). Si el archivo se estropea, Forja arranca con los ajustes de fábrica y no lo sobrescribe hasta que guardes algo.
 - **Servidores de lenguaje propios**: `%APPDATA%\forja\lsp.toml`.
 - **Claves de IA**: Administrador de credenciales de Windows, con nombres `forja/key/<proveedor>`. Se pueden ver o borrar desde el Panel de control.
 

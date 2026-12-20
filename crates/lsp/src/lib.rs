@@ -37,6 +37,16 @@ pub struct Edit {
     pub text: String,
 }
 
+/// Un símbolo del esquema del archivo.
+#[derive(Debug, PartialEq)]
+pub struct Symbol {
+    pub name: String,
+    /// `SymbolKind` de LSP: 5 clase, 6 método, 12 función, 13 variable…
+    pub kind: u8,
+    pub depth: u8,
+    pub pos: Pos,
+}
+
 pub enum Event {
     Completion(PathBuf, Vec<Completion>),
     Definition(PathBuf, Pos),
@@ -46,6 +56,8 @@ pub enum Event {
     /// Cambios por archivo para renombrar un símbolo.
     Rename(Vec<(PathBuf, Vec<Edit>)>),
     References(Vec<(PathBuf, Pos)>),
+    /// Funciones, clases… del archivo, en orden y con su profundidad, para el esquema.
+    Symbols(PathBuf, Vec<Symbol>),
     /// El servidor no pudo hacer lo pedido (p. ej. «no se puede renombrar esto»).
     Failed(String),
 }
@@ -59,6 +71,7 @@ enum Kind {
     Hover(Pos),
     Rename,
     References,
+    Symbols,
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -178,6 +191,7 @@ impl Server {
                     "hover": {"contentFormat": ["markdown", "plaintext"]},
                     "rename": {},
                     "references": {},
+                    "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
                     "publishDiagnostics": {}
                 }
             }
@@ -266,6 +280,10 @@ impl Server {
         let mut params = Self::at(path, pos);
         params["context"] = json!({"includeDeclaration": true});
         self.request(Kind::References, path, "textDocument/references", params);
+    }
+
+    pub fn symbols(&mut self, path: &Path) {
+        self.request(Kind::Symbols, path, "textDocument/documentSymbol", json!({"textDocument": {"uri": uri(path)}}));
     }
 
     /// Lo que está haciendo el servidor (importar Gradle, indexar…), si hace algo.
@@ -358,6 +376,7 @@ impl Server {
                     let list = list.filter_map(|l| Some((path_of(l["uri"].as_str()?)?, pos(&l["range"]["start"]))));
                     events.push(Event::References(list.collect()));
                 }
+                Kind::Symbols => events.push(Event::Symbols(path, symbols(r))),
             }
         }
         events
@@ -400,6 +419,26 @@ fn workspace_edit(r: &Value) -> Vec<(PathBuf, Vec<Edit>)> {
         if let Some(p) = d["textDocument"]["uri"].as_str().and_then(path_of) {
             out.push((p, text_edits(&d["edits"])));
         }
+    }
+    out
+}
+
+/// Respuesta de `documentSymbol` en sus dos formas: árbol de DocumentSymbol o lista plana de SymbolInformation
+/// (en esa, la profundidad sale de `containerName`).
+fn symbols(r: &Value) -> Vec<Symbol> {
+    fn walk(list: &Value, depth: u8, out: &mut Vec<Symbol>) {
+        for s in list.as_array().into_iter().flatten() {
+            let range = if s["selectionRange"].is_object() { &s["selectionRange"] } else { &s["location"]["range"] };
+            let depth = depth + u8::from(s["containerName"].as_str().is_some_and(|c| !c.is_empty()));
+            let name = s["name"].as_str().unwrap_or_default().to_owned();
+            out.push(Symbol { name, kind: s["kind"].as_u64().unwrap_or(0) as u8, depth, pos: pos(&range["start"]) });
+            walk(&s["children"], depth + 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(r, 0, &mut out);
+    if r.as_array().and_then(|a| a.first()).is_some_and(|s| s["location"].is_object()) {
+        out.sort_by_key(|s| s.pos); // la lista plana no tiene por qué venir en orden
     }
     out
 }
@@ -848,6 +887,19 @@ mod tests {
         let suelto = std::env::temp_dir().join("forja_suelto.txt");
         assert_eq!(project_root(&suelto, None), std::env::temp_dir());
         std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn symbols_in_both_shapes() {
+        let tree = json!([{"name": "A", "kind": 5, "range": {}, "selectionRange": {"start": {"line": 1, "character": 6}},
+            "children": [{"name": "f", "kind": 6, "selectionRange": {"start": {"line": 2, "character": 4}}}]}]);
+        let got: Vec<_> = symbols(&tree).into_iter().map(|s| (s.name, s.kind, s.depth, s.pos)).collect();
+        assert_eq!(got, [("A".into(), 5, 0, (1, 6)), ("f".into(), 6, 1, (2, 4))]);
+        let flat = json!([
+            {"name": "g", "kind": 12, "containerName": "M", "location": {"range": {"start": {"line": 9, "character": 0}}}},
+            {"name": "M", "kind": 2, "location": {"range": {"start": {"line": 0, "character": 0}}}}]);
+        let got: Vec<_> = symbols(&flat).into_iter().map(|s| (s.name, s.depth)).collect();
+        assert_eq!(got, [("M".into(), 0), ("g".into(), 1)]);
     }
 
     #[test]

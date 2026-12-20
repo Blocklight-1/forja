@@ -69,6 +69,39 @@ pub fn diff(root: &Path, xy: &str, path: &str) -> String {
         .unwrap_or_else(|e| e)
 }
 
+/// Un commit del historial de un archivo.
+#[derive(Debug, PartialEq)]
+pub struct Commit {
+    pub hash: String,
+    pub date: String,
+    pub author: String,
+    pub subject: String,
+}
+
+/// Lee `git log --format=%h%x1f%ad%x1f%an%x1f%s`.
+pub fn parse_log(out: &str) -> Vec<Commit> {
+    out.lines()
+        .filter_map(|l| {
+            let mut f = l.split('\x1f');
+            let (hash, date, author, subject) = (f.next()?, f.next()?, f.next()?, f.next()?);
+            Some(Commit { hash: hash.into(), date: date.into(), author: author.into(), subject: subject.into() })
+        })
+        .collect()
+}
+
+/// Commits que tocaron el archivo (siguiendo los renombrados), del más nuevo al más viejo.
+pub fn log(root: &Path, file: &Path) -> Result<Vec<Commit>, String> {
+    let f = file.to_string_lossy();
+    git(root, &["log", "--follow", "-n", "300", "--date=short", "--format=%h%x1f%ad%x1f%an%x1f%s", "--", &f]).map(|o| parse_log(&o))
+}
+
+/// Lo que cambió en ese archivo en ese commit.
+// shortcut: si el archivo se llamaba de otra forma en ese commit, sale vacío; si molesta, pedir el nombre con --name-only.
+pub fn show(root: &Path, hash: &str, file: &Path) -> String {
+    let f = file.to_string_lossy();
+    git(root, &["show", "--format=%H%n%an, %ad%n%n%s%n%n%b", "--date=format:%d-%m-%Y %H:%M", hash, "--", &f]).unwrap_or_else(|e| e)
+}
+
 /// Añade estos archivos (también si se han borrado) y hace commit con todo lo preparado.
 pub fn commit(root: &Path, files: &[String], msg: &str) -> Result<String, String> {
     // Sin rutas, `git add -A --` añadiría todo el repositorio.
@@ -112,5 +145,13 @@ mod tests {
         assert_eq!(branches(&tmp), ["main"]);
         assert!(commit(&tmp, &[], "nada").is_err());
         std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn reads_the_log() {
+        let out = "abc1234\x1f2026-12-20\x1fAna\x1fArregla: el\x1fcampo\nroto\n";
+        let c = parse_log(out);
+        assert_eq!(c.len(), 1, "una línea sin todos los campos se salta");
+        assert_eq!((c[0].hash.as_str(), c[0].author.as_str(), c[0].subject.as_str()), ("abc1234", "Ana", "Arregla: el"));
     }
 }

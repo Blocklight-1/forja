@@ -13,7 +13,7 @@ mod view;
 use eframe::egui;
 use forja_config::{Settings, Side};
 use parts::ph;
-use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult};
 use egui::text::{CCursor, CCursorRange};
 use disk::{Disk, Warn};
 use forja_core::{Buffer, Rope, from_lsp, lsp_pos};
@@ -130,8 +130,19 @@ fn main() -> eframe::Result {
             // El hilo de cada servidor LSP despierta la ventana cuando llega algo.
             let ctx = cc.egui_ctx.clone();
             app.lsp.wake = Arc::new(move || ctx.request_repaint());
+            // Con un archivo o carpeta en la orden, solo eso; si no, la carpeta y las pestañas de la última vez.
             if let Some(arg) = std::env::args_os().nth(1).map(PathBuf::from) {
                 if arg.is_dir() { app.set_root(arg) } else { app.open(arg) }
+            } else {
+                let s = std::mem::take(&mut app.settings.session);
+                if let Some(root) = s.root.filter(|r| r.is_dir()) {
+                    app.set_root(root);
+                }
+                for f in s.files.into_iter().filter(|f| f.is_file()) {
+                    app.show(f);
+                }
+                app.active = s.active.min(app.docs.len().saturating_sub(1));
+                (app.back, app.fwd) = Default::default();
             }
             Ok(Box::new(app))
         }),
@@ -313,6 +324,20 @@ struct App {
     fwd: Vec<(PathBuf, usize)>,
     /// Devolver el teclado al editor en el próximo frame: al cerrarse, un menú se lo queda para su botón.
     editor_next: bool,
+    outline: Outline,
+    /// Commits del archivo activo (Historial), y de qué archivo son.
+    history: Option<(PathBuf, Result<Vec<git::Commit>, String>)>,
+    /// Logo de la bienvenida; se suelta en cuanto hay pestañas.
+    logo: Option<egui::TextureHandle>,
+    bell_open: bool,
+}
+
+/// Esquema del archivo activo: (archivo, versión del texto) que se pidió al servidor, cuándo y lo que contestó.
+#[derive(Default)]
+struct Outline {
+    key: (PathBuf, u64),
+    asked: f64,
+    list: Vec<forja_lsp::Symbol>,
 }
 
 enum Modal {
@@ -341,6 +366,8 @@ enum Tab {
     Files,
     Search,
     Git,
+    Outline,
+    History,
 }
 
 enum Page {
@@ -513,10 +540,6 @@ struct Hover {
     doc: Option<(forja_lsp::Pos, String)>,
 }
 
-fn error(msg: &str) {
-    MessageDialog::new().set_level(MessageLevel::Error).set_title("Forja").set_description(msg).show();
-}
-
 fn read_dir_sorted(dir: &Path) -> Vec<(PathBuf, bool)> {
     let mut v: Vec<_> = fs::read_dir(dir)
         .into_iter()
@@ -549,10 +572,11 @@ impl App {
                 (self.modal, self.modal_mute) = (Some(Modal::Binary(path, text, disk)), false);
             }
             Ok((text, disk, warn)) => {
+                forja_config::remember(&mut self.settings.recent_files, &path);
                 self.docs.push(Doc::new(path, &text, disk, warn));
                 self.active = self.docs.len() - 1;
             }
-            Err(e) => error(&format!("No se pudo abrir {}: {e}", path.display())),
+            Err(e) => self.toasts.error(&format!("No se pudo abrir {}: {e}", path.display())),
         }
     }
 
@@ -601,7 +625,7 @@ impl App {
             Some(i) => i,
             None => {
                 let text = miniz_oxide::inflate::decompress_to_vec(HELP).map(String::from_utf8);
-                let Ok(Ok(text)) = text else { return error("La ayuda está dañada dentro del programa.") };
+                let Ok(Ok(text)) = text else { return self.toasts.error("La ayuda está dañada dentro del programa.") };
                 let mut d = Doc::new(PathBuf::from("Ayuda de Forja"), &text, Disk::default(), None);
                 d.help = true;
                 self.docs.push(d);
@@ -620,7 +644,7 @@ impl App {
         if let Some(d) = self.docs.get_mut(self.active).filter(|d| !d.help) {
             match d.save() {
                 Ok(()) => self.toasts.add(format!("Guardado {}", d.name())),
-                Err(e) => error(&format!("No se pudo guardar {}: {e}", d.path.display())),
+                Err(e) => self.toasts.error(&format!("No se pudo guardar {}: {e}", d.path.display())),
             }
         }
         self.git_refresh();
@@ -641,7 +665,7 @@ impl App {
             MessageDialogResult::Yes => match d.save() {
                 Ok(()) => true,
                 Err(e) => {
-                    error(&format!("No se pudo guardar {}: {e}", d.path.display()));
+                    self.toasts.error(&format!("No se pudo guardar {}: {e}", d.path.display()));
                     false
                 }
             },
@@ -664,6 +688,7 @@ impl App {
     }
 
     fn set_root(&mut self, dir: PathBuf) {
+        forja_config::remember(&mut self.settings.recent_folders, &dir);
         self.dirs.clear();
         self.root = Some(dir);
         self.search.hits.clear();
@@ -775,7 +800,7 @@ impl App {
             } else if let Ok((mut text, disk, None)) = disk::read(&path) {
                 forja_lsp::apply_edits(&mut text, &list);
                 if let Err(e) = disk::write(&path, &text, disk) {
-                    error(&format!("No se pudo escribir {}: {e}", path.display()));
+                    self.toasts.error(&format!("No se pudo escribir {}: {e}", path.display()));
                 }
             }
         }
@@ -829,6 +854,11 @@ impl App {
                 }
                 Event::Rename(changes) => self.apply_rename(changes),
                 Event::References(refs) => self.show_references(refs),
+                Event::Symbols(path, list) => {
+                    if self.outline.key.0 == path {
+                        self.outline.list = list;
+                    }
+                }
                 Event::Failed(e) => self.toasts.add(format!("El servidor de lenguaje dice: {e}")),
             }
         }
@@ -897,7 +927,7 @@ impl App {
                 self.term = self.procs.len() - 1;
                 self.term_open = true;
             }
-            Err(e) => error(&format!("No se pudo lanzar {cmd}: {e}")),
+            Err(e) => self.toasts.error(&format!("No se pudo lanzar {cmd}: {e}")),
         }
     }
 
@@ -1077,7 +1107,7 @@ impl App {
                 None => fs::remove_file(&path),
             };
             if let Err(e) = r {
-                error(&format!("No se pudo deshacer {}: {e}", path.display()));
+                self.toasts.error(&format!("No se pudo deshacer {}: {e}", path.display()));
             }
         }
         self.reload_clean();
@@ -1536,12 +1566,13 @@ impl App {
         if self.modal_mute {
             self.settings.muted.push(key.into());
             if let Err(e) = self.settings.save() {
-                error(&format!("No se pudieron guardar los ajustes: {e}"));
+                self.toasts.error(&format!("No se pudieron guardar los ajustes: {e}"));
             }
         }
         match self.modal.take() {
             Some(Modal::Binary(path, text, disk)) if yes => {
                 self.mark();
+                forja_config::remember(&mut self.settings.recent_files, &path);
                 self.docs.push(Doc::new(path, &text, disk, Some(Warn::Binary)));
                 self.active = self.docs.len() - 1;
             }
@@ -1715,7 +1746,8 @@ impl App {
                 .files
                 .iter()
                 .filter_map(|f| {
-                    let rel = f.strip_prefix(&root).unwrap_or(f).display().to_string();
+                    // Con / o con \ (como se escriba): en Windows las rutas van con \.
+                    let rel = f.strip_prefix(&root).unwrap_or(f).display().to_string().replace('\\', "/");
                     search::fuzzy(&rel, &p.query).map(|s| (s, rel, f))
                 })
                 .collect();
@@ -1873,7 +1905,7 @@ impl App {
         // Un archivo con cambios sin guardar se saltaría al reemplazar en disco: mejor avisar y no tocarlo.
         let dirty: Vec<_> = self.docs.iter().filter(|d| d.dirty && files.contains(&d.path)).map(|d| d.name()).collect();
         if !dirty.is_empty() {
-            return error(&format!("Guarda antes estos archivos: {}", dirty.join(", ")));
+            return self.toasts.error(&format!("Guarda antes estos archivos: {}", dirty.join(", ")));
         }
         let ask = format!("¿Reemplazar {} coincidencias en {} archivos por «{}»? No se puede deshacer.", s.hits.len(), files.len(), s.replace);
         if MessageDialog::new().set_title("Forja").set_description(ask).set_buttons(MessageButtons::YesNo).show() != MessageDialogResult::Yes {
@@ -1886,7 +1918,7 @@ impl App {
                 self.search.msg = format!("{n} reemplazos hechos");
                 self.toasts.add(format!("{n} reemplazos hechos"));
             }
-            Err(e) => error(&format!("No se pudo reemplazar: {e}")),
+            Err(e) => self.toasts.error(&format!("No se pudo reemplazar: {e}")),
         }
         self.reload_clean();
         let _ = root;
@@ -1995,6 +2027,194 @@ impl App {
         }
         if let Some(c) = run {
             self.exec(c);
+        }
+    }
+
+    /// Funciones, clases… del archivo activo según su servidor de lenguaje. Se vuelve a pedir cuando cambia el texto,
+    /// como mucho dos veces por segundo; la fila del símbolo donde está el cursor va marcada.
+    fn outline_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(d) = self.docs.get(self.active).filter(|d| !d.help) else {
+            ui.weak("Abre un archivo para ver su esquema.");
+            return;
+        };
+        let (key, cursor) = ((d.path.clone(), d.text.version), lsp_pos(&d.text.rope, d.cursor()));
+        if self.lsp.get(&key.0).is_none() {
+            ui.weak("Este archivo no tiene servidor de lenguaje, y el esquema sale de él.");
+            return;
+        }
+        if self.outline.key != key {
+            let now = ui.input(|i| i.time);
+            if now - self.outline.asked >= 0.5 {
+                if self.outline.key.0 != key.0 {
+                    self.outline.list.clear();
+                }
+                self.sync_lsp();
+                if let Some(s) = self.lsp.get(&key.0) {
+                    s.symbols(&key.0);
+                }
+                (self.outline.key, self.outline.asked) = (key, now);
+            } else {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(0.5 - (now - self.outline.asked)));
+            }
+        }
+        let list = &self.outline.list;
+        if list.is_empty() {
+            ui.weak("Sin símbolos (o el servidor aún no ha contestado).");
+            return;
+        }
+        let here = list.iter().rposition(|s| s.pos <= cursor);
+        let mut go = None;
+        egui::ScrollArea::both().id_salt("esquema").auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (i, s) in list.iter().enumerate() {
+                let icon = match s.kind {
+                    5 | 10 | 11 | 23 => ph::CUBE,
+                    6 | 9 | 12 => ph::FUNCTION,
+                    2..=4 => ph::PACKAGE,
+                    14 | 22 => ph::HASH_STRAIGHT,
+                    _ => ph::DOT_OUTLINE,
+                };
+                ui.horizontal(|ui| {
+                    ui.add_space(s.depth as f32 * 14.0);
+                    let text = format!("{icon}  {}", s.name);
+                    if ui.selectable_label(Some(i) == here, text).clicked() {
+                        go = Some(s.pos);
+                    }
+                });
+            }
+        });
+        if let Some(pos) = go {
+            self.mark();
+            if let Some(d) = self.docs.get_mut(self.active) {
+                d.goto = Some(from_lsp(&d.text.rope, pos));
+            }
+        }
+    }
+
+    /// Commits de git que tocaron el archivo activo; uno con un clic muestra lo que cambió en él.
+    fn history_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(path) = self.docs.get(self.active).filter(|d| !d.help).map(|d| d.path.clone()) else {
+            ui.weak("Abre un archivo para ver su historial.");
+            return;
+        };
+        let root = self.root.clone().unwrap_or_else(|| path.parent().map(Path::to_path_buf).unwrap_or_default());
+        // shortcut: git log va en el hilo de la interfaz, como el resto de git; si tarda en repositorios enormes, a un hilo.
+        if self.history.as_ref().is_none_or(|h| h.0 != path) {
+            self.history = Some((path.clone(), git::log(&root, &path)));
+        }
+        let mut show = None;
+        match &self.history.as_ref().unwrap().1 {
+            Err(e) if e.contains("not a git repository") => {
+                ui.weak("Este archivo no está en un repositorio git.");
+            }
+            Err(e) => {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+            Ok(list) if list.is_empty() => {
+                ui.weak("Ningún commit ha tocado este archivo todavía.");
+            }
+            Ok(list) => {
+                egui::ScrollArea::vertical().id_salt("historial").auto_shrink(false).show(ui, |ui| {
+                    for c in list {
+                        let r = ui.add(egui::Button::selectable(false, egui::RichText::new(&c.subject).strong()).wrap()).on_hover_text("Ver lo que cambió en este commit");
+                        ui.weak(format!("{}  {}  {}", c.date, c.author, c.hash));
+                        ui.add_space(4.0);
+                        if r.clicked() {
+                            show = Some(c.hash.clone());
+                        }
+                    }
+                });
+            }
+        }
+        if let Some(hash) = show {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            self.git.diff = Some((format!("{name} en {hash}"), git::show(&root, &hash, &path)));
+        }
+    }
+
+    /// Sin pestañas: logo de fondo, abrir carpeta o archivo, lo reciente y los atajos principales dibujados como teclas.
+    fn welcome(&mut self, ui: &mut egui::Ui) {
+        let full = ui.max_rect();
+        let logo = self.logo.get_or_insert_with(|| {
+            let mut r = png::Decoder::new(std::io::Cursor::new(&include_bytes!("../assets/forja.png")[..])).read_info().expect("logo");
+            let mut buf = vec![0; r.output_buffer_size().unwrap_or(0)];
+            let info = r.next_frame(&mut buf).expect("logo");
+            let img = egui::ColorImage::from_rgba_unmultiplied([info.width as usize, info.height as usize], &buf[..info.buffer_size()]);
+            ui.ctx().load_texture("logo", img, egui::TextureOptions::LINEAR)
+        });
+        // El logo, grande y casi transparente, asoma por la derecha.
+        let side = (full.height() * 0.7).min(full.width() * 0.5);
+        let at = egui::Rect::from_center_size(egui::pos2(full.right() - side * 0.38, full.center().y), egui::vec2(side, side));
+        let tint = egui::Color32::from_white_alpha(if ui.visuals().dark_mode { 14 } else { 22 });
+        ui.painter_at(full).image(logo.id(), at, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
+
+        let left = full.left() + (full.width() * 0.08).max(24.0);
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(egui::pos2(left, full.top() + full.height() * 0.12), full.max)));
+        ui.set_max_width(720.0);
+        ui.label(egui::RichText::new("Forja").size(40.0).strong());
+        ui.weak("Abre una carpeta para trabajar en un proyecto, o sigue con algo reciente.");
+        ui.add_space(22.0);
+        let mut open: Option<(PathBuf, bool)> = None;
+        ui.columns(2, |c| {
+            let ui = &mut c[0];
+            ui.strong("Empezar");
+            ui.add_space(4.0);
+            if ui.add(egui::Button::new(format!("{}  Abrir carpeta…", ph::FOLDER_OPEN)).frame(false)).clicked() {
+                self.open_folder_dialog();
+            }
+            if ui.add(egui::Button::new(format!("{}  Abrir archivo…", ph::FILE_PLUS)).frame(false)).clicked() {
+                self.open_file_dialog();
+            }
+            if ui.add(egui::Button::new(format!("{}  Guía de Forja", ph::QUESTION)).frame(false)).clicked() {
+                self.help(None);
+            }
+            for (title, list, dir) in [("Carpetas recientes", &self.settings.recent_folders, true), ("Archivos recientes", &self.settings.recent_files, false)] {
+                ui.add_space(16.0);
+                ui.strong(title);
+                ui.add_space(4.0);
+                let mut any = false;
+                for p in list.iter().filter(|p| if dir { p.is_dir() } else { p.is_file() }).take(6) {
+                    any = true;
+                    let name = p.file_name().unwrap_or_default().to_string_lossy();
+                    let icon = if dir { ph::FOLDER_SIMPLE } else { ph::FILE };
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Button::new(format!("{icon}  {name}")).frame(false)).on_hover_text(p.display().to_string()).clicked() {
+                            open = Some((p.clone(), dir));
+                        }
+                        let parent = p.parent().map(|q| q.display().to_string()).unwrap_or_default();
+                        ui.add(egui::Label::new(egui::RichText::new(parent).weak().small()).truncate());
+                    });
+                }
+                if !any {
+                    ui.weak("Nada todavía.");
+                }
+            }
+
+            let ui = &mut c[1];
+            ui.strong("Atajos");
+            ui.add_space(6.0);
+            let keys = [
+                ("Ctrl+Mayús+P", "Todas las órdenes"),
+                ("Ctrl+P", "Ir a un archivo"),
+                ("Ctrl+Mayús+F", "Buscar en el proyecto"),
+                ("Ctrl+Mayús+O", "Abrir carpeta"),
+                ("Ctrl+L", "Chat"),
+                ("Ctrl+J", "Terminal"),
+                ("Ctrl+,", "Apariencia"),
+                ("F1", "Guía"),
+            ];
+            egui::Grid::new("atajos").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
+                for (k, what) in keys {
+                    ui.horizontal(|ui| parts::keycap(ui, k));
+                    ui.label(what);
+                    ui.end_row();
+                }
+            });
+        });
+        match open {
+            Some((p, true)) => self.set_root(p),
+            Some((p, false)) => self.open(p),
+            None => {}
         }
     }
 
@@ -2144,7 +2364,7 @@ impl App {
                 if ui.add_enabled(ok, egui::Button::new("Guardar y cargar modelos")).clicked() {
                     let key = std::mem::take(&mut m.key);
                     if !key.trim().is_empty() && !forja_agent::key::save(&name, key.trim()) {
-                        error("No se pudo guardar la clave en el Administrador de credenciales de Windows.");
+                        self.toasts.error("No se pudo guardar la clave en el Administrador de credenciales de Windows.");
                     } else {
                         let url = if kind == forja_config::Kind::Anthropic { String::new() } else { m.url.trim().trim_end_matches('/').to_owned() };
                         let p = forja_config::Provider { name: name.clone(), kind, base_url: url, models: Vec::new(), context: Default::default() };
@@ -2160,7 +2380,7 @@ impl App {
         });
         if save {
             if let Err(e) = self.settings.save() {
-                error(&format!("No se pudieron guardar los ajustes: {e}"));
+                self.toasts.error(&format!("No se pudieron guardar los ajustes: {e}"));
             }
         }
     }
@@ -2210,7 +2430,7 @@ impl App {
                 if let Some(k) = unmute {
                     self.settings.muted.retain(|m| m != k);
                     if let Err(e) = self.settings.save() {
-                        error(&format!("No se pudieron guardar los ajustes: {e}"));
+                        self.toasts.error(&format!("No se pudieron guardar los ajustes: {e}"));
                     }
                 }
             }
@@ -2220,7 +2440,7 @@ impl App {
                     self.toasts.add(format!("Apariencia aplicada: {}", self.settings.look.name));
                     self.side_open = self.settings.look.explorer != Side::Hidden;
                     if let Err(e) = self.settings.save() {
-                        error(&format!("No se pudieron guardar los ajustes: {e}"));
+                        self.toasts.error(&format!("No se pudieron guardar los ajustes: {e}"));
                     }
                 }
             }
@@ -2412,13 +2632,17 @@ impl App {
 
 impl eframe::App for App {
     /// Al cerrar se guarda dónde estaba la ventana, para abrirla igual la próxima vez.
+    /// Al cerrar se guardan la sesión (carpeta y pestañas) y dónde estaba la ventana, para abrirlo igual la próxima vez.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         #[cfg(windows)]
         if let Some(p) = self.hwnd.and_then(placement::get) {
             self.settings.window = Some(p);
-            if let Err(e) = self.settings.save() {
-                eprintln!("No se pudo guardar la posición de la ventana: {e}");
-            }
+        }
+        let files: Vec<PathBuf> = self.docs.iter().filter(|d| !d.help).map(|d| d.path.clone()).collect();
+        let active = self.docs.get(self.active).and_then(|a| files.iter().position(|f| *f == a.path)).unwrap_or(0);
+        self.settings.session = forja_config::Session { root: self.root.clone(), files, active };
+        if let Err(e) = self.settings.save() {
+            eprintln!("No se pudieron guardar la sesión y la ventana: {e}");
         }
     }
 
@@ -2627,6 +2851,7 @@ impl eframe::App for App {
             let errors = diags.iter().filter(|d| d.severity == 1).count();
             let status = path.as_ref().and_then(|p| self.lsp.status(p));
             let mut goto = None;
+            let mut bell = None;
             egui::Panel::bottom("estado").frame(bar_frame).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if let Some(Ok(st)) = &self.git.status {
@@ -2640,9 +2865,13 @@ impl eframe::App for App {
                         ui.toggle_value(&mut self.problems, label).on_hover_text("Errores y avisos de este archivo");
                         ui.weak(status.unwrap_or_else(|| "sin servidor de lenguaje para este archivo".into()));
                     }
-                    if let Some((p, m)) = &self.chat.model {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.weak(format!("{} {p} · {m}", ph::SPARKLE)));
-                    }
+                    // shortcut: sin barra de estado (diseño 2) no hay campana; los avisos salen igual en la esquina.
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        bell = Some(parts::bell(ui, &self.toasts, &mut self.bell_open).rect);
+                        if let Some((p, m)) = &self.chat.model {
+                            ui.weak(format!("{} {p} · {m}", ph::SPARKLE));
+                        }
+                    });
                 });
                 if self.problems {
                     egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
@@ -2664,6 +2893,7 @@ impl eframe::App for App {
                 Some(Err(())) => self.exec(Cmd::Show(Tab::Git)),
                 None => {}
             }
+            parts::bell_list(ctx, &mut self.toasts, &mut self.bell_open, bell);
         }
 
         // Los paneles entran y salen deslizándose (show_collapsible anima entre abierto y cerrado).
@@ -2671,8 +2901,17 @@ impl eframe::App for App {
         let mut side_open = self.side_open;
         let side_rect = side.resizable(true).default_size(260.0).show_collapsible(ui, &mut side_open, |ui| {
             ui.horizontal(|ui| {
-                for (tab, icon, name) in [(Tab::Files, ph::FILES, "Archivos"), (Tab::Search, ph::MAGNIFYING_GLASS, "Buscar"), (Tab::Git, ph::GIT_BRANCH, "Git")] {
-                    let r = parts::side_tab(ui, icon, name, self.side == tab);
+                let tabs = [
+                    (Tab::Files, ph::FILES, "Archivos"),
+                    (Tab::Search, ph::MAGNIFYING_GLASS, "Buscar"),
+                    (Tab::Git, ph::GIT_BRANCH, "Git"),
+                    (Tab::Outline, ph::TREE_STRUCTURE, "Esquema"),
+                    (Tab::History, ph::CLOCK_COUNTER_CLOCKWISE, "Historial"),
+                ];
+                for (tab, icon, name) in tabs {
+                    // Cinco no caben con nombre: solo la elegida lo lleva; las demás, al pasar el ratón.
+                    let label = if self.side == tab { name } else { "" };
+                    let r = parts::side_tab(ui, icon, label, self.side == tab).on_hover_text(name);
                     if self.side == tab {
                         self.take_focus(Zone::Side, &r);
                     }
@@ -2701,8 +2940,15 @@ impl eframe::App for App {
                         });
                     }
                     None => {
-                        if ui.button(format!("{}  Abrir carpeta…", ph::FOLDER_OPEN)).clicked() {
+                        ui.add_space(6.0);
+                        ui.weak("No hay ninguna carpeta abierta.");
+                        ui.add_space(6.0);
+                        let w = egui::vec2(ui.available_width(), 30.0);
+                        if ui.add_sized(w, egui::Button::new(format!("{}  Abrir carpeta…", ph::FOLDER_OPEN)).shortcut_text("Ctrl+Mayús+O")).clicked() {
                             self.open_folder_dialog();
+                        }
+                        if ui.add_sized(w, egui::Button::new(format!("{}  Abrir archivo…", ph::FILE_PLUS)).shortcut_text("Ctrl+O")).clicked() {
+                            self.open_file_dialog();
                         }
                     }
                 },
@@ -2713,6 +2959,18 @@ impl eframe::App for App {
                 Tab::Git => {
                     parts::header(ui, ph::GIT_BRANCH, "Control de versiones", |_| {});
                     self.git_panel(ui)
+                }
+                Tab::Outline => {
+                    parts::header(ui, ph::TREE_STRUCTURE, "Esquema del archivo", |_| {});
+                    self.outline_panel(ui)
+                }
+                Tab::History => {
+                    let mut again = false;
+                    parts::header(ui, ph::CLOCK_COUNTER_CLOCKWISE, "Historial del archivo", |ui| {
+                        again = parts::icon_button(ui, ph::ARROWS_CLOCKWISE, "Volver a leer el historial").clicked();
+                    });
+                    if again { self.history = None }
+                    self.history_panel(ui)
                 }
             }
         });
@@ -2758,7 +3016,7 @@ impl eframe::App for App {
                 return;
             }
             if self.docs.is_empty() {
-                ui.centered_and_justified(|ui| ui.label("Ctrl+Mayús+O abre una carpeta · Ctrl+P va a un archivo · Ctrl+Mayús+P muestra todas las órdenes"));
+                self.welcome(ui);
                 return;
             }
             let (mut close, mut switch) = (None, None);
@@ -2893,6 +3151,9 @@ impl eframe::App for App {
         });
 
         self.hover_ui(ctx, hovered);
+        if !self.docs.is_empty() {
+            self.logo = None; // la textura del logo solo hace falta en la bienvenida
+        }
 
         // Autocompletar al escribir: tras un punto, o al empezar una palabra.
         if typed && self.popup.is_none() {
