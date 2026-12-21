@@ -127,7 +127,10 @@ impl App {
     pub(crate) fn save_active(&mut self) {
         if let Some(d) = self.docs.get_mut(self.active).filter(|d| !d.help) {
             match d.save() {
-                Ok(()) => self.toasts.add(format!("Guardado {}", d.name())),
+                Ok(()) => {
+                    self.toasts.add(format!("Guardado {}", d.name()));
+                    self.versions = None;
+                }
                 Err(e) => self.toasts.error(&format!("No se pudo guardar {}: {e}", d.path.display())),
             }
         }
@@ -158,9 +161,93 @@ impl App {
         }
     }
 
+    /// Copia lo no guardado 2 s después de dejar de escribir (en otro hilo) y borra la copia de lo que ya no
+    /// tiene cambios. En reposo no hace nada: solo pide otro frame mientras queda una copia pendiente.
+    pub(crate) fn backups(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        for d in self.docs.iter_mut().filter(|d| !d.help) {
+            let v = d.text.version;
+            if !d.dirty {
+                if d.backup.take().is_some() {
+                    backup::drop_unsaved(&backup::root(), &d.path);
+                }
+                continue;
+            }
+            if d.backup == Some(v) {
+                continue;
+            }
+            if d.seen.0 != v {
+                d.seen = (v, now);
+            }
+            let wait = d.seen.1 + 2.0 - now;
+            if wait > 0.0 {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+                continue;
+            }
+            d.backup = Some(v);
+            let (path, rope) = (d.path.clone(), d.text.rope.clone());
+            std::thread::spawn(move || {
+                if let Err(e) = backup::save_unsaved(&backup::root(), &path, &rope.to_string()) {
+                    eprintln!("No se pudo copiar lo no guardado de {}: {e}", path.display());
+                }
+            });
+        }
+    }
+
+    /// Al cerrar la ventana: copia ya (sin esperar) lo no guardado. Si una copia falla, se pregunta como antes.
+    pub(crate) fn hot_exit(&mut self) -> bool {
+        let root = backup::root();
+        for i in 0..self.docs.len() {
+            let d = &mut self.docs[i];
+            if !d.dirty || d.help || d.backup == Some(d.text.version) {
+                continue;
+            }
+            match backup::save_unsaved(&root, &d.path, &d.text.rope.to_string()) {
+                Ok(()) => d.backup = Some(d.text.version),
+                Err(e) => {
+                    self.toasts.error(&format!("No se pudo copiar lo no guardado de {}: {e}", d.path.display()));
+                    if !self.confirm_discard(i) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Al abrir: vuelve a poner en su pestaña lo que quedó sin guardar (al cerrar o tras un cierre de golpe).
+    pub(crate) fn recover(&mut self) {
+        let root = backup::root();
+        let mut n = 0;
+        for (path, text) in backup::unsaved(&root) {
+            if path.is_file() {
+                self.show(path.clone());
+            } else {
+                // Se borró fuera de Forja o nunca se guardó: la pestaña vuelve y al guardar se crea.
+                self.docs.push(Doc::new(path.clone(), "", Disk::default(), None));
+            }
+            match self.docs.iter_mut().find(|d| d.path == path) {
+                Some(d) if d.text.rope != text.as_str() => {
+                    d.text.set_text(0, &text);
+                    (d.dirty, d.changed, d.backup) = (true, true, Some(d.text.version));
+                    n += 1;
+                }
+                // Igual que en disco (se guardó justo antes de morir) o no se pudo abrir: la copia sobra.
+                _ => backup::drop_unsaved(&root, &path),
+            }
+        }
+        if n > 0 {
+            self.active = self.docs.len() - 1;
+            self.toasts.add(format!("Recuperados {n} archivos con cambios sin guardar"));
+        }
+    }
+
     pub(crate) fn close(&mut self, i: usize) {
         if self.confirm_discard(i) {
             let d = self.docs.remove(i);
+            if d.backup.is_some() {
+                backup::drop_unsaved(&backup::root(), &d.path); // cerrada sin guardar: lo descartado no vuelve
+            }
             self.split = self.split.and_then(|j| if j == i { None } else { Some(if j > i { j - 1 } else { j }) });
             if let Some(s) = self.lsp.get(&d.path) {
                 s.close(&d.path);

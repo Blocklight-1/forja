@@ -605,7 +605,7 @@ fn replace_once(text: &str, old: &str, new: &str) -> Result<String, String> {
 }
 
 /// Diferencias en formato unificado, recortadas para que quepan en la ventana de permiso.
-fn diff(path: &str, old: &str, new: &str) -> String {
+pub fn diff(path: &str, old: &str, new: &str) -> String {
     let d = similar::TextDiff::from_lines(old, new);
     let text = d.unified_diff().context_radius(3).header(path, path).to_string();
     let mut lines: Vec<&str> = text.lines().take(400).collect();

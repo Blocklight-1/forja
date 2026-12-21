@@ -1,6 +1,7 @@
 //! Ventana de Forja: árbol de carpetas, pestañas y editor.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod backup;
 mod chat;
 mod disk;
 mod doc;
@@ -72,8 +73,12 @@ fn main() -> eframe::Result {
                     app.show(f);
                 }
                 app.active = s.active.min(app.docs.len().saturating_sub(1));
+                // shortcut: solo al abrir sin archivo en la orden; con dos Forja abiertas a la vez, la segunda recuperaría lo de la primera.
+                app.recover();
                 (app.back, app.fwd) = Default::default();
             }
+            // Recorte del historial local (30 días, 200 MB), sin que la ventana lo espere.
+            std::thread::spawn(|| backup::prune(&backup::root(), backup::KEEP_DAYS, backup::KEEP_BYTES));
             Ok(Box::new(app))
         }),
     )
@@ -154,6 +159,8 @@ struct App {
     outline: Outline,
     /// Commits del archivo activo (Historial), y de qué archivo son.
     history: Option<(PathBuf, Result<Vec<git::Commit>, String>)>,
+    /// Versiones del historial local del archivo del panel Historial (se vuelven a leer al guardar).
+    versions: Option<(PathBuf, Vec<(u64, PathBuf)>)>,
     /// Logo de la bienvenida; se suelta en cuanto hay pestañas.
     logo: Option<egui::TextureHandle>,
     bell_open: bool,
@@ -458,12 +465,11 @@ impl eframe::App for App {
         #[cfg(not(windows))]
         let _ = frame;
         let ctx = &ui.ctx().clone();
-        // Al cerrar la ventana, nada sin guardar se pierde sin preguntar.
-        if ctx.input(|i| i.viewport().close_requested())
-            && !(0..self.docs.len()).all(|i| self.confirm_discard(i))
-        {
+        // Al cerrar la ventana no se pregunta: lo no guardado queda en la copia y se recupera al abrir.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.hot_exit() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
+        self.backups(ctx);
         for p in &mut self.procs {
             p.poll();
         }
@@ -850,7 +856,7 @@ impl eframe::App for App {
                     parts::header(ui, ph::CLOCK_COUNTER_CLOCKWISE, "Historial del archivo", |ui| {
                         again = parts::icon_button(ui, ph::ARROWS_CLOCKWISE, "Volver a leer el historial").clicked();
                     });
-                    if again { self.history = None }
+                    if again { (self.history, self.versions) = (None, None) }
                     self.history_panel(ui)
                 }
             }

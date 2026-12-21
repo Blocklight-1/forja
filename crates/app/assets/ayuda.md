@@ -34,7 +34,7 @@ Esta guía está en la columna de la derecha; a la izquierda tienes el índice. 
 - `Ctrl+S` guarda. `Ctrl+W` cierra la pestaña; si tiene cambios sin guardar, Forja pregunta antes.
 - `Ctrl+Tab` y `Ctrl+AvPág` pasan a la pestaña siguiente; `Ctrl+Mayús+Tab` y `Ctrl+RePág`, a la anterior.
 - El botón central del ratón sobre una pestaña la cierra.
-- Al cerrar la ventana, Forja pregunta por cada archivo con cambios sin guardar.
+- Al cerrar la ventana, Forja **no pregunta**: guarda aparte una copia de lo que no has guardado y, la próxima vez que la abras sin nada más, vuelve a ponerlo en su pestaña (con el punto de cambios sin guardar). También se copia solo 2 segundos después de dejar de escribir, así que tras un apagón o un cierre de golpe se recupera casi todo. Los archivos siguen sin tocar hasta que guardas.
 - Si un archivo abierto cambia en disco (otro programa, git, el agente) y aquí no lo has tocado, se recarga solo. Si lo has tocado, aparece un aviso arriba del editor con dos opciones: **Recargar del disco** (pierdes lo de aquí) o **Mantener los míos** (al guardar sobrescribes el disco).
 
 ## Codificaciones y archivos raros
@@ -136,6 +136,7 @@ python = "pyright-langserver --stdio"
 
 - **Esquema** (icono de árbol en el lateral): las clases, funciones, métodos y variables del archivo activo, sangrados según dónde están. La fila del símbolo donde está el cursor va marcada y un clic lleva a él. Lo da el servidor de lenguaje: sin servidor no hay esquema.
 - **Historial** (icono de reloj en el lateral): los commits de git que tocaron el archivo activo, del más nuevo al más viejo, con fecha y autor; sigue al archivo aunque se haya renombrado. Un clic en uno muestra lo que cambió en ese archivo en ese commit. El botón de flechas lo vuelve a leer.
+- **Historial local** (arriba del mismo panel, «Guardado en Forja»): cada vez que guardas, Forja apunta una versión del archivo, aunque no uses git. Un clic en la fecha muestra qué cambia desde esa versión hasta lo que tienes ahora; la flecha curva vuelve a ella (queda sin guardar y `Ctrl+Z` lo deshace). Se guardan 30 días y como mucho 200 MB en total (se borran las más viejas); los archivos de más de 10 MB no entran.
 - En el lateral solo la pestaña elegida lleva nombre; las demás lo muestran al pasar el ratón.
 
 ## Modo restringido
@@ -352,6 +353,7 @@ Su `Cargo.toml` lleva `crate-type = ["cdylib"]` en `[lib]`. Se compila con `carg
 
 - **Ajustes**: `%APPDATA%\forja\ajustes.json` (apariencia, diseños propios, proveedores, posición de la ventana, avisos silenciados, recientes y la sesión). Si el archivo se estropea, Forja arranca con los ajustes de fábrica y no lo sobrescribe hasta que guardes algo.
 - **Servidores de lenguaje propios**: `%APPDATA%\forja\lsp.toml`.
+- **Copias**: `%APPDATA%\forja\copias` (`sin-guardar` con lo no guardado y `historial` con las versiones de cada archivo).
 - **Claves de IA**: Administrador de credenciales de Windows, con nombres `forja/key/<proveedor>`. Se pueden ver o borrar desde el Panel de control.
 
 ## Problemas frecuentes

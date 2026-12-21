@@ -131,19 +131,39 @@ impl App {
         if self.history.as_ref().is_none_or(|h| h.0 != path) {
             self.history = Some((path.clone(), git::log(&root, &path)));
         }
-        let mut show = None;
-        match &self.history.as_ref().unwrap().1 {
-            Err(e) if e.contains("not a git repository") => {
-                ui.weak("Este archivo no está en un repositorio git.");
+        if self.versions.as_ref().is_none_or(|v| v.0 != path) {
+            self.versions = Some((path.clone(), backup::versions(&backup::root(), &path)));
+        }
+        let (mut show, mut local, mut restore) = (None, None, None);
+        egui::ScrollArea::vertical().id_salt("historial").auto_shrink(false).show(ui, |ui| {
+            ui.label(egui::RichText::new("Guardado en Forja").strong());
+            let versions = &self.versions.as_ref().unwrap().1;
+            if versions.is_empty() {
+                ui.weak("Cada vez que guardas, Forja apunta una versión aquí (30 días).");
             }
-            Err(e) => {
-                ui.colored_label(ui.visuals().error_fg_color, e);
+            for (ms, file) in versions {
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::selectable(false, backup::when(*ms))).on_hover_text("Ver qué cambia desde esta versión hasta lo que tienes ahora").clicked() {
+                        local = Some((*ms, file.clone()));
+                    }
+                    if parts::icon_button(ui, ph::ARROW_COUNTER_CLOCKWISE, "Volver a esta versión (Ctrl+Z lo deshace)").clicked() {
+                        restore = Some(file.clone());
+                    }
+                });
             }
-            Ok(list) if list.is_empty() => {
-                ui.weak("Ningún commit ha tocado este archivo todavía.");
-            }
-            Ok(list) => {
-                egui::ScrollArea::vertical().id_salt("historial").auto_shrink(false).show(ui, |ui| {
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("Commits de git").strong());
+            match &self.history.as_ref().unwrap().1 {
+                Err(e) if e.contains("not a git repository") => {
+                    ui.weak("Este archivo no está en un repositorio git.");
+                }
+                Err(e) => {
+                    ui.colored_label(ui.visuals().error_fg_color, e);
+                }
+                Ok(list) if list.is_empty() => {
+                    ui.weak("Ningún commit ha tocado este archivo todavía.");
+                }
+                Ok(list) => {
                     for c in list {
                         let r = ui.add(egui::Button::selectable(false, egui::RichText::new(&c.subject).strong()).wrap()).on_hover_text("Ver lo que cambió en este commit");
                         ui.weak(format!("{}  {}  {}", c.date, c.author, c.hash));
@@ -152,11 +172,25 @@ impl App {
                             show = Some(c.hash.clone());
                         }
                     }
-                });
+                }
+            }
+        });
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let now = self.docs.iter().find(|d| d.path == path).map(|d| d.text.rope.to_string()).unwrap_or_default();
+        if let Some((ms, file)) = local {
+            let old = fs::read_to_string(&file).unwrap_or_default();
+            let diff = forja_agent::diff(&name, &old, &now);
+            let diff = if diff.lines().count() <= 2 { "Sin diferencias con lo que tienes ahora.".to_owned() } else { diff };
+            self.git.diff = Some((format!("{name}: del {} a ahora", backup::when(ms)), diff));
+        }
+        if let Some(text) = restore.and_then(|f| fs::read_to_string(f).ok()) {
+            if let Some(d) = self.docs.iter_mut().find(|d| d.path == path) {
+                d.text.set_text(0, &text);
+                (d.dirty, d.changed) = (true, true);
+                self.toasts.add(format!("{name}: vuelto a la versión elegida (sin guardar)"));
             }
         }
         if let Some(hash) = show {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
             self.git.diff = Some((format!("{name} en {hash}"), git::show(&root, &hash, &path)));
         }
     }

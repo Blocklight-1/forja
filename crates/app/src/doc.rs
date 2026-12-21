@@ -28,6 +28,10 @@ pub(crate) struct Doc {
     pub(crate) conflict: bool,
     /// Es la guía de F1: se lee, no se edita ni se guarda.
     pub(crate) help: bool,
+    /// Versión del texto que hay en la copia de lo no guardado (None: no hay copia).
+    pub(crate) backup: Option<u64>,
+    /// Última versión del texto vista y cuándo, para copiarla 2 s después de dejar de escribir.
+    pub(crate) seen: (u64, f64),
 }
 
 pub(crate) fn mtime(path: &Path) -> Option<std::time::SystemTime> {
@@ -134,7 +138,7 @@ impl Doc {
     pub(crate) fn new(path: PathBuf, text: &str, disk: Disk, readonly: Option<Warn>) -> Doc {
         let mtime = mtime(&path);
         let text = Buffer::new(text);
-        Doc { path, text, readonly, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal: None, preview_text: None, changed: false, mtime, conflict: false, help: false }
+        Doc { path, text, readonly, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal: None, preview_text: None, changed: false, mtime, conflict: false, help: false, backup: None, seen: (0, 0.0) }
     }
 
     /// Cursor principal de la vista de la izquierda.
@@ -161,8 +165,17 @@ impl Doc {
         if self.readonly.is_some() {
             return Err(io::Error::other("está en solo lectura; pulsa «Editar igualmente» arriba del editor si quieres guardarlo"));
         }
-        disk::write(&self.path, &self.text.rope.to_string(), self.disk)?;
+        let text = self.text.rope.to_string();
+        disk::write(&self.path, &text, self.disk)?;
         self.dirty = false;
+        // Historial local (aquí mismo, como el guardado: así la lista de versiones ya la tiene) y fuera la copia.
+        let root = backup::root();
+        if let Err(e) = backup::add_version(&root, &self.path, &text) {
+            eprintln!("No se pudo guardar la versión de {}: {e}", self.path.display());
+        }
+        if self.backup.take().is_some() {
+            backup::drop_unsaved(&root, &self.path);
+        }
         self.conflict = false;
         self.mtime = mtime(&self.path);
         Ok(())
