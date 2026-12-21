@@ -75,7 +75,8 @@ impl App {
         if pressed(K::new(M::COMMAND, Key::Space)) { self.request(Req::Completion) }
         if pressed(K::new(M::NONE, Key::F12)) { self.request(Req::Definition) }
         if pressed(K::new(M::SHIFT | M::ALT, Key::F)) { self.request(Req::Format) }
-        if pressed(K::new(M::COMMAND, Key::L)) { self.chat.open = !self.chat.open }
+        // Ctrl+Mayús+L es del editor (todas las coincidencias): sin Mayús, el chat.
+        if !ctx.input(|i| i.modifiers.shift) && pressed(K::new(M::COMMAND, Key::L)) { self.chat.open = !self.chat.open }
         if pressed(K::new(M::COMMAND, Key::J)) {
             self.term_open = !self.term_open;
             if self.term_open && self.procs.is_empty() { self.new_terminal() }

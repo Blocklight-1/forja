@@ -32,6 +32,10 @@ pub(crate) struct Doc {
     pub(crate) backup: Option<u64>,
     /// Última versión del texto vista y cuándo, para copiarla 2 s después de dejar de escribir.
     pub(crate) seen: (u64, f64),
+    /// Profundidad de paréntesis al empezar cada línea, para colorearlos; vale hasta donde se ha calculado.
+    pub(crate) depths: Vec<i32>,
+    /// Columnas de un nivel de sangría (guías), calculado al abrir.
+    pub(crate) unit: usize,
 }
 
 pub(crate) fn mtime(path: &Path) -> Option<std::time::SystemTime> {
@@ -138,7 +142,7 @@ impl Doc {
     pub(crate) fn new(path: PathBuf, text: &str, disk: Disk, readonly: Option<Warn>) -> Doc {
         let mtime = mtime(&path);
         let text = Buffer::new(text);
-        Doc { path, text, readonly, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal: None, preview_text: None, changed: false, mtime, conflict: false, help: false, backup: None, seen: (0, 0.0) }
+        Doc { path, text, readonly, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal: None, preview_text: None, changed: false, mtime, conflict: false, help: false, backup: None, seen: (0, 0.0), depths: vec![0], unit: 0 }
     }
 
     /// Cursor principal de la vista de la izquierda.

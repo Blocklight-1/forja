@@ -7,7 +7,7 @@ use eframe::egui::{
     text::{CCursor, LayoutJob},
     vec2,
 };
-use forja_core::{Buffer, bracket_pair, can_fold, from_lsp, is_word, line_len};
+use forja_core::{Buffer, Sel, bracket_pair, can_fold, comment_tokens, from_lsp, is_word, line_len};
 use forja_lsp::Diagnostic;
 use std::sync::Arc;
 
@@ -101,10 +101,33 @@ impl Row {
     }
 }
 
+/// Colores de los paréntesis según lo anidados que están.
+const BRACKETS: [Color32; 3] = [Color32::from_rgb(0xC0, 0x84, 0x1A), Color32::from_rgb(0x2B, 0x93, 0x86), Color32::from_rgb(0x95, 0x63, 0xC4)];
+
+fn bracket_delta(c: char) -> i32 {
+    match c {
+        '(' | '[' | '{' => 1,
+        ')' | ']' | '}' => -1,
+        _ => 0,
+    }
+}
+
+/// Profundidad de paréntesis al empezar `line`, calculando (y guardando) lo que falte desde la última conocida.
+// shortcut: cuenta también los de cadenas y comentarios; para afinarlo, guardar en los tramos de color si son de código.
+fn depth_at(d: &mut Doc, line: usize) -> i32 {
+    while d.depths.len() <= line {
+        let l = d.depths.len() - 1;
+        let next = d.depths[l] + d.text.rope.line(l).chars().map(bracket_delta).sum::<i32>();
+        d.depths.push(next);
+    }
+    d.depths[line]
+}
+
 /// Una línea con sus colores (si ya están), sin el salto; si es larga, solo el tramo de las columnas `vis`.
+/// Con `depth` (profundidad al empezar la línea), los paréntesis de código van de colores.
 /// egui guarda en caché el resultado por contenido.
 #[allow(clippy::too_many_arguments)]
-fn lay(ui: &egui::Ui, d: &Doc, line: usize, font: &FontId, plain: Color32, lh: f32, cw: f32, vis: (usize, usize)) -> Row {
+fn lay(ui: &egui::Ui, d: &Doc, line: usize, font: &FontId, plain: Color32, lh: f32, cw: f32, vis: (usize, usize), depth: Option<i32>) -> Row {
     let r = &d.text.rope;
     let a = r.line_to_char(line);
     let (c0, c1) = window(line_len(r, line), vis);
@@ -119,6 +142,34 @@ fn lay(ui: &egui::Ui, d: &Doc, line: usize, font: &FontId, plain: Color32, lh: f
     };
     let mut job = LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
+    let mut depth = depth.map(|d0| d0 + r.slice(a..a + c0).chars().map(bracket_delta).sum::<i32>());
+    // Un tramo de texto; con colores de paréntesis, partido en cada uno. Los tramos que parecen cadena o
+    // comentario (llevan comillas o empiezan como un comentario) se dejan como están.
+    let mut push = |job: &mut LayoutJob, s: &str, f: TextFormat| {
+        let code = !s.contains(['"', '\'', '`']) && !["//", "/*", "#", "--", "<!--"].iter().any(|c| s.trim_start().starts_with(c));
+        let Some(dp) = depth.as_mut() else { return job.append(s, 0.0, f) };
+        let mut start = 0;
+        for (i, ch) in s.char_indices() {
+            let delta = bracket_delta(ch);
+            if delta == 0 {
+                continue;
+            }
+            if !code {
+                *dp += delta;
+                continue;
+            }
+            if i > start {
+                job.append(&s[start..i], 0.0, f.clone());
+            }
+            let level = if delta < 0 { *dp - 1 } else { *dp };
+            job.append(&s[i..i + 1], 0.0, TextFormat { color: BRACKETS[level.rem_euclid(3) as usize], ..f.clone() });
+            *dp += delta;
+            start = i + 1;
+        }
+        if start < s.len() {
+            job.append(&s[start..], 0.0, f);
+        }
+    };
     let (mut b, mut pos) = (0, 0);
     for s in d.colors.line(line).unwrap_or_default() {
         let (sa, se) = (pos, pos + s.len as usize);
@@ -131,7 +182,7 @@ fn lay(ui: &egui::Ui, d: &Doc, line: usize, font: &FontId, plain: Color32, lh: f
             break; // colores de otra versión del texto: el resto va sin colores hasta el próximo frame
         }
         if e > b {
-            job.append(&text[b..e], 0.0, fmt(s.color, s.italic, s.underline));
+            push(&mut job, &text[b..e], fmt(s.color, s.italic, s.underline));
         }
         b = e;
         if b == text.len() {
@@ -139,16 +190,16 @@ fn lay(ui: &egui::Ui, d: &Doc, line: usize, font: &FontId, plain: Color32, lh: f
         }
     }
     if b < text.len() || text.is_empty() {
-        job.append(&text[b..], 0.0, fmt(plain, false, false));
+        push(&mut job, &text[b..], fmt(plain, false, false));
     }
     Row { g: ui.fonts_mut(|f| f.layout_job(job)), c0, len: c1 - c0, cw }
 }
 
 /// Teclas del editor. `true` si cambió el texto o algún cursor.
-fn key_press(b: &mut Buffer, v: usize, key: Key, m: Modifiers, page: isize, ro: bool) -> bool {
+fn key_press(b: &mut Buffer, v: usize, key: Key, m: Modifiers, page: isize, ro: bool, comment: (&str, &str)) -> bool {
     let (ctrl, shift, alt) = (m.command, m.shift, m.alt);
     // Solo lectura: se puede mover el cursor y seleccionar, nada más.
-    let edits = matches!(key, Key::Backspace | Key::Delete | Key::Enter | Key::Tab | Key::Z | Key::Y)
+    let edits = matches!(key, Key::Backspace | Key::Delete | Key::Enter | Key::Tab | Key::Z | Key::Y | Key::Slash)
         || alt && !ctrl && matches!(key, Key::ArrowUp | Key::ArrowDown);
     if ro && edits {
         return false;
@@ -187,13 +238,16 @@ fn key_press(b: &mut Buffer, v: usize, key: Key, m: Modifiers, page: isize, ro: 
         Key::Z if ctrl && !alt => return b.undo(v),
         Key::Y if ctrl && !alt => return b.redo(v),
         Key::D if ctrl && !shift && !alt => return b.add_next(v).is_some(),
+        Key::L if ctrl && shift && !alt => return b.select_all_matches(v),
+        // En el teclado español la / va con Mayús (Ctrl+Mayús+7): se acepta con o sin ella.
+        Key::Slash if ctrl && !alt => b.toggle_comment(v, comment),
         _ => return false,
     }
     true
 }
 
 /// Un evento con el editor enfocado. `true` si cambió el texto o algún cursor.
-fn handle(ui: &egui::Ui, b: &mut Buffer, v: usize, e: &Event, page: isize, preedit: &mut Option<String>, ro: bool) -> bool {
+fn handle(ui: &egui::Ui, b: &mut Buffer, v: usize, e: &Event, page: isize, preedit: &mut Option<String>, ro: bool, comment: (&str, &str)) -> bool {
     match e {
         Event::Text(_) | Event::Paste(_) | Event::Ime(_) if ro => return false,
         Event::Text(t) if t != "\n" && t != "\r" => b.type_text(v, t),
@@ -218,7 +272,7 @@ fn handle(ui: &egui::Ui, b: &mut Buffer, v: usize, e: &Event, page: isize, preed
             }
             b.type_text(v, t);
         }
-        Event::Key { key, pressed: true, modifiers, .. } => return key_press(b, v, *key, *modifiers, page, ro),
+        Event::Key { key, pressed: true, modifiers, .. } => return key_press(b, v, *key, *modifiers, page, ro, comment),
         _ => return false,
     }
     true
@@ -264,8 +318,10 @@ pub fn editor(
         let filter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
         ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
         let page = ((ui.available_height() / lh) as isize - 2).max(1);
+        let ext = d.path.extension().or(d.path.file_name()).unwrap_or_default().to_string_lossy().into_owned();
+        let comment = comment_tokens(&ext);
         for e in ui.input(|i| i.filtered_events(&filter)) {
-            moved |= handle(ui, &mut d.text, v, &e, page, &mut preedit, d.readonly.is_some());
+            moved |= handle(ui, &mut d.text, v, &e, page, &mut preedit, d.readonly.is_some(), comment);
         }
     }
     if moved {
@@ -277,6 +333,7 @@ pub fn editor(
     }
     if let Some(l) = d.text.take_changed() {
         d.colors.invalidate(l);
+        d.depths.truncate(l + 1);
     }
 
     let total = d.text.rope.len_lines();
@@ -284,6 +341,8 @@ pub fn editor(
     let rows = total - hidden.iter().map(|(a, b)| b - a + 1).sum::<usize>();
     if d.wide == 0 {
         d.wide = d.text.rope.lines().map(|l| l.len_chars()).max().unwrap_or(0) + 1;
+        // shortcut: un tabulador cuenta como 4 columnas, como lo dibuja egui.
+        d.unit = forja_core::indent_unit(&d.text.rope).replace('\t', "    ").len();
     }
     let num_w = if opts.numbers { (total.to_string().len().max(3) + 1) as f32 * char_w } else { 0.0 };
     let fold_w = char_w * 2.0;
@@ -305,7 +364,7 @@ pub fn editor(
         let row_at = |y: f32| (((y - origin.y) / lh).floor().max(0.0) as usize).min(rows - 1);
         let char_at = |ui: &egui::Ui, d: &Doc, p: Pos2| {
             let line = line_of_row(&hidden, row_at(p.y));
-            let col = lay(ui, d, line, &font, fg, lh, char_w, cols).col(p.x - text_x, lh);
+            let col = lay(ui, d, line, &font, fg, lh, char_w, cols, None).col(p.x - text_x, lh);
             d.text.rope.line_to_char(line) + col.min(line_len(&d.text.rope, line))
         };
 
@@ -337,13 +396,32 @@ pub fn editor(
                     }
                 } else if in_gutter {
                     d.text.select_line(v, d.text.rope.line_to_char(line));
-                } else if folded && p.x > text_x + lay(ui, d, line, &font, fg, lh, char_w, cols).x(line_len(&d.text.rope, line)) + char_w * 0.5 {
+                } else if folded && p.x > text_x + lay(ui, d, line, &font, fg, lh, char_w, cols, None).x(line_len(&d.text.rope, line)) + char_w * 0.5 {
                     d.text.toggle_fold(v, line); // clic en «⋯»
                     ui.ctx().request_repaint();
+                } else if m.shift && m.alt {
+                    // Mayús+Alt: selección en columna desde aquí (línea y columna en pantalla).
+                    let c = char_at(ui, d, p);
+                    d.text.click(v, c, false, false);
+                    ui.data_mut(|m| m.insert_temp(id.with("columna"), (line, ((p.x - text_x) / char_w).round().max(0.0) as usize)));
                 } else {
+                    ui.data_mut(|m| m.remove_temp::<(usize, usize)>(id.with("columna")));
                     let c = char_at(ui, d, p);
                     d.text.click(v, c, m.shift, m.alt);
                 }
+            } else if let Some((l0, c0)) = ui.data(|m| m.get_temp::<(usize, usize)>(id.with("columna"))).filter(|_| resp.dragged_by(egui::PointerButton::Primary)) {
+                // shortcut: la columna sale de la x como si todo carácter midiera lo mismo; con tabuladores o caracteres anchos se desvía.
+                let (l1, c1) = (line_of_row(&hidden, row_at(p.y)), ((p.x - text_x) / char_w).round().max(0.0) as usize);
+                let r = &d.text.rope;
+                let sels = (l0.min(l1)..=l0.max(l1))
+                    .filter(|&l| !hidden.iter().any(|h| (h.0..=h.1).contains(&l)))
+                    .map(|l| {
+                        let (a, n) = (r.line_to_char(l), line_len(r, l));
+                        Sel::new(a + c0.min(n), a + c1.min(n))
+                    })
+                    .collect();
+                d.text.set_sels(v, sels);
+                moved = true;
             } else if resp.dragged_by(egui::PointerButton::Primary) && !from_gutter {
                 let c = char_at(ui, d, p);
                 d.text.drag(v, c);
@@ -367,6 +445,29 @@ pub fn editor(
             ui.ctx().request_repaint(); // faltan colores: siguen en el próximo frame
         }
 
+        // Profundidad de paréntesis y sangría (guías) de las líneas que se ven. Una línea en blanco toma la sangría
+        // menor de las que la rodean, para que las guías no se corten en ella.
+        let depths: Vec<i32> = (first_row..=last_row).map(|row| depth_at(d, line_of_row(&hidden, row))).collect();
+        let ws = |l: usize| {
+            let line = d.text.rope.line(l);
+            let n: usize = line.chars().take_while(|c| *c == ' ' || *c == '\t').map(|c| if c == '\t' { 4 } else { 1 }).sum();
+            (n < line.len_chars() && !line.chars().all(char::is_whitespace)).then_some(n)
+        };
+        let near = |from: usize, up: bool| {
+            let mut l = from;
+            for _ in 0..200 {
+                if up { l = l.checked_sub(1)? } else { l += 1; if l >= total { return None } }
+                if let Some(n) = ws(l) { return Some(n) }
+            }
+            None
+        };
+        let unit = d.unit.max(1);
+        let guides: Vec<usize> = (first_row..=last_row)
+            .map(|row| {
+                let l = line_of_row(&hidden, row);
+                ws(l).unwrap_or_else(|| near(l, true).unwrap_or(0).min(near(l, false).unwrap_or(0))) / unit
+            })
+            .collect();
         let vis = ui.visuals().clone();
         let painter = ui.painter();
         let (weak, strong) = (vis.weak_text_color(), vis.text_color());
@@ -397,8 +498,13 @@ pub fn editor(
             let n = line_len(rope, line);
             let le = ls + n;
             wide = wide.max(n + 1);
-            let g = lay(ui, d, line, &font, fg, lh, char_w, cols);
+            let g = lay(ui, d, line, &font, fg, lh, char_w, cols, Some(depths[row - first_row]));
             let x_of = |col: usize| text_x + g.x(col);
+            // Guías de sangría: una raya fina por nivel.
+            for k in 0..guides[row - first_row] {
+                let x = (text_x + (k * unit) as f32 * char_w).round() + 0.5;
+                painter.vline(x, egui::Rangef::new(y, y + lh), Stroke::new(1.0, weak.gamma_multiply(0.25)));
+            }
             let span = |a: usize, b: usize, min: f32| {
                 let x0 = x_of(a.max(ls) - ls);
                 Rect::from_min_max(pos2(x0, y), pos2(x_of(b.min(le) - ls).max(x0 + min), y + lh))
@@ -486,7 +592,7 @@ pub fn editor(
 
         // Rectángulo del cursor principal, aunque esté fuera de la vista.
         let row = row_of_line(&hidden, cur_line);
-        let g = lay(ui, d, cur_line, &font, fg, lh, char_w, cols);
+        let g = lay(ui, d, cur_line, &font, fg, lh, char_w, cols, None);
         let x = text_x + g.x(primary.head - d.text.rope.line_to_char(cur_line));
         let cursor = Rect::from_min_size(pos2(x, origin.y + row as f32 * lh), vec2(2.0, lh));
         if focused {

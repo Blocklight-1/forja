@@ -156,6 +156,21 @@ pub fn indent_unit(r: &Rope) -> String {
 }
 
 /// Palabra (o tramo de espacios o de signos) que contiene `p`, sin cruzar líneas.
+/// Comentario de `(inicio, fin)` del lenguaje de una extensión (fin vacío: de línea).
+pub fn comment_tokens(ext: &str) -> (&'static str, &'static str) {
+    match ext.to_ascii_lowercase().as_str() {
+        "py" | "sh" | "bash" | "zsh" | "toml" | "yaml" | "yml" | "rb" | "ps1" | "psm1" | "r" | "pl" | "conf" | "cmake" | "dockerfile" | "makefile" | "mk" | "gitignore" | "env" | "properties" | "nim" | "ex" | "exs" | "jl" | "tf" => ("#", ""),
+        "sql" | "lua" | "hs" | "elm" | "ada" => ("--", ""),
+        "ini" | "asm" | "s" | "clj" | "lisp" | "el" | "scm" => (";", ""),
+        "tex" | "erl" | "m" => ("%", ""),
+        "bat" | "cmd" => ("REM", ""),
+        "vb" | "vbs" | "bas" => ("'", ""),
+        "html" | "htm" | "xml" | "svg" | "md" | "markdown" | "vue" | "xaml" | "csproj" | "plist" => ("<!--", "-->"),
+        "css" => ("/*", "*/"),
+        _ => ("//", ""),
+    }
+}
+
 pub fn run_at(r: &Rope, p: usize) -> (usize, usize) {
     let len = r.len_chars();
     let at = |i: usize| (i < len).then(|| r.char(i)).filter(|&c| c != '\n');
@@ -864,6 +879,69 @@ impl Buffer {
         self.normalize(v);
     }
 
+    /// Ctrl+/: comenta las líneas de las selecciones con `(inicio, fin)` (fin vacío: comentario de línea) o, si
+    /// ya lo están todas, las descomenta. El comentario va en la columna de la línea menos sangrada.
+    pub fn toggle_comment(&mut self, v: usize, (open, close): (&str, &str)) {
+        let r = &self.rope;
+        let mut lines = Vec::new();
+        for (f, l) in self.blocks(v) {
+            lines.extend((f..=l).filter(|&n| !line_str(r, n).trim().is_empty()));
+        }
+        if lines.is_empty() {
+            return;
+        }
+        let commented = |t: &str| t.trim_start().starts_with(open.trim_end()) && t.trim_end().ends_with(close.trim_start());
+        let undo = lines.iter().all(|&n| commented(&line_str(r, n)));
+        let col = lines.iter().map(|&n| line_str(r, n).chars().take_while(|c| c.is_whitespace()).count()).min().unwrap_or(0);
+        let mut changes = Vec::new();
+        for n in lines {
+            let (a, t) = (r.line_to_char(n), line_str(r, n));
+            let indent = t.chars().take_while(|c| c.is_whitespace()).count();
+            let body: String = t.chars().skip(indent).collect();
+            if undo {
+                let o = open.trim_end();
+                let o_len = o.chars().count() + usize::from(body[o.len()..].starts_with(' '));
+                changes.push((a + indent, a + indent + o_len, String::new()));
+                if !close.is_empty() {
+                    let end = a + t.trim_end().chars().count();
+                    let c = close.trim_start();
+                    let c_len = c.chars().count() + usize::from(t.trim_end()[..t.trim_end().len() - c.len()].ends_with(' '));
+                    changes.push((end - c_len, end, String::new()));
+                }
+            } else {
+                changes.push((a + col, a + col, format!("{open} ")));
+                if !close.is_empty() {
+                    let end = a + t.trim_end().chars().count();
+                    changes.push((end, end, format!(" {close}")));
+                }
+            }
+        }
+        self.apply(v, changes, Group::None);
+        self.normalize(v);
+    }
+
+    /// Ctrl+Mayús+L: un cursor en cada aparición de la selección (o de la palabra del cursor).
+    pub fn select_all_matches(&mut self, v: usize) -> bool {
+        if self.primary(v).is_empty() && self.add_next(v).is_none() {
+            return false;
+        }
+        let p = self.primary(v);
+        let needle = self.rope.slice(p.start()..p.end()).to_string();
+        let n = p.end() - p.start();
+        let (mut sels, mut from) = (Vec::new(), 0);
+        while let Some(hit) = find_from(&self.rope, &needle, from) {
+            let a = self.rope.byte_to_char(hit);
+            if a != p.start() {
+                sels.push(Sel::new(a, a + n));
+            }
+            from = hit + needle.len();
+        }
+        sels.push(p); // la de partida sigue siendo la principal
+        self.views[v].sels = sels;
+        self.normalize(v);
+        true
+    }
+
     pub fn undo(&mut self, v: usize) -> bool {
         self.swap(v, true)
     }
@@ -1015,6 +1093,34 @@ mod tests {
         let mut h: Vec<usize> = b.views[0].sels.iter().map(|s| s.head).collect();
         h.sort();
         h
+    }
+
+    #[test]
+    fn comments_toggle() {
+        let mut b = buf("fn a() {\n    x();\n\n    y();\n}", &[]);
+        b.set_sels(0, vec![Sel::new(9, 27)]);
+        b.toggle_comment(0, ("//", ""));
+        assert_eq!(b.rope.to_string(), "fn a() {\n    // x();\n\n    // y();\n}");
+        b.toggle_comment(0, ("//", ""));
+        assert_eq!(b.rope.to_string(), "fn a() {\n    x();\n\n    y();\n}");
+        let mut b = buf("  <p>hola</p>", &[3]);
+        b.toggle_comment(0, ("<!--", "-->"));
+        assert_eq!(b.rope.to_string(), "  <!-- <p>hola</p> -->");
+        b.toggle_comment(0, ("<!--", "-->"));
+        assert_eq!(b.rope.to_string(), "  <p>hola</p>");
+        // Sangrías distintas: todas a la columna de la menos sangrada.
+        let mut b = buf("a\n  b", &[]);
+        b.set_sels(0, vec![Sel::new(0, 5)]);
+        b.toggle_comment(0, ("#", ""));
+        assert_eq!(b.rope.to_string(), "# a\n#   b");
+    }
+
+    #[test]
+    fn all_matches() {
+        let mut b = buf("uno dos uno tres uno", &[9]);
+        assert!(b.select_all_matches(0));
+        assert_eq!(b.views[0].sels.len(), 3);
+        assert_eq!(b.primary(0), Sel::new(8, 11));
     }
 
     #[test]
