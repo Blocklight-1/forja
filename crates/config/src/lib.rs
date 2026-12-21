@@ -243,6 +243,8 @@ pub const PRESETS: &[(&str, Kind, &str, bool, &str)] = &[
 #[serde(default)]
 pub struct Settings {
     pub mode: Mode,
+    /// Ajuste de línea en el editor (Alt+Z).
+    pub wrap: bool,
     pub look: Look,
     /// Diseños guardados por el usuario.
     pub mine: Vec<Look>,

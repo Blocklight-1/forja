@@ -50,7 +50,10 @@ Esta guía está en la columna de la derecha; a la izquierda tienes el índice. 
 - **Cortar, copiar y pegar**: `Ctrl+X`, `Ctrl+C`, `Ctrl+V`. Sin nada seleccionado no copian nada.
 - **Sangría**: Intro mantiene la sangría de la línea y la aumenta tras `{`, `(` o `[`; si el cierre estaba justo detrás, lo baja a su propia línea. Tab mete un nivel con lo que use el archivo (espacios o tabuladores) y Mayús+Tab lo quita. Con varias líneas seleccionadas, Tab y Mayús+Tab las mueven todas.
 - **Paréntesis y comillas**: al escribir `(`, `[`, `{` o comillas se cierran solos; si escribes el de cierre y ya estaba, se lo salta. No se cierran si hay texto pegado detrás del cursor.
-- **Pareja de paréntesis**: con el cursor junto a uno, su pareja se marca con un recuadro.
+- **Pareja de paréntesis**: con el cursor junto a uno, su pareja se marca con un recuadro. Los paréntesis, corchetes y llaves van de colores según lo anidados que están (tres colores que se repiten), salvo los que van dentro de una cadena o un comentario de una sola línea.
+- **Comentar**: `Ctrl+/` (en el teclado español, `Ctrl+Mayús+7`) comenta las líneas del cursor o de la selección con el comentario de su lenguaje (`//`, `#`, `--`, `<!-- -->`…); si ya lo estaban todas, las descomenta.
+- **Guías de sangría**: una raya fina por cada nivel de sangría ayuda a ver dónde empieza y acaba cada bloque.
+- **Ajuste de línea**: `Alt+Z` (o Ver › Ajustar las líneas largas) hace que las líneas que no caben sigan debajo en vez de salirse por la derecha. Se recuerda al cerrar. Las flechas ↑↓ siguen moviéndose por líneas enteras.
 - **Mover líneas**: `Alt+↑` y `Alt+↓`. **Duplicar**: `Mayús+Alt+↓`.
 - **Borrar palabras**: `Ctrl+Retroceso` y `Ctrl+Supr`.
 - **Moverse**: `Ctrl+←/→` salta palabras, `Inicio` va al principio del texto de la línea (otra vez, al principio de la línea), `Ctrl+Inicio/Fin` al principio o final del archivo.
@@ -62,6 +65,8 @@ Esta guía está en la columna de la derecha; a la izquierda tienes el índice. 
 - **Mayús+clic** extiende la selección hasta donde pinchas.
 - **Añadir un cursor**: `Alt+clic` donde quieras, o `Ctrl+Alt+↑/↓` para poner uno en la línea de arriba o abajo.
 - **Siguiente coincidencia**: `Ctrl+D` selecciona la palabra del cursor y, cada vez que lo pulsas, añade un cursor en la siguiente aparición. Así se cambian varias a la vez.
+- **Todas las coincidencias**: `Ctrl+Mayús+L` pone un cursor en cada aparición de la selección (o de la palabra del cursor) en el archivo.
+- **Selección en columna**: `Mayús+Alt` y arrastrar con el ratón selecciona un rectángulo: un cursor por línea, en las mismas columnas.
 - **Volver a un solo cursor**: `Esc`.
 - Todo esto también está en el menú Selección.
 
@@ -323,6 +328,10 @@ Su `Cargo.toml` lleva `crate-type = ["cdylib"]` en `[lib]`. Se compila con `carg
 | `Ctrl+X` / `Ctrl+C` / `Ctrl+V` | Cortar / copiar / pegar |
 | `Ctrl+A` | Seleccionar todo |
 | `Ctrl+D` | Añadir la siguiente coincidencia |
+| `Ctrl+Mayús+L` | Cursor en todas las coincidencias |
+| `Mayús+Alt+arrastrar` | Selección en columna |
+| `Ctrl+/` | Comentar o descomentar |
+| `Alt+Z` | Ajuste de línea |
 | `Alt+clic` | Añadir un cursor |
 | `Ctrl+Alt+↑` / `Ctrl+Alt+↓` | Cursor en la línea de arriba / abajo |
 | `Esc` | Un solo cursor |

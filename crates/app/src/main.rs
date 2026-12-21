@@ -319,6 +319,7 @@ enum Cmd {
     Line(usize, usize),
     Find(bool),
     Split,
+    Wrap,
     Rename(String),
     References,
     Back(bool),
@@ -585,6 +586,7 @@ impl eframe::App for App {
                     if item(ui, ph::TERMINAL_WINDOW, "Mostrar/ocultar terminal", "Ctrl+J") { self.exec(Cmd::Terminal) }
                     if item(ui, ph::WARNING, "Mostrar/ocultar problemas", "") { self.problems = !self.problems }
                     if item(ui, ph::COLUMNS, "Dividir el editor", "Ctrl+Mayús+D") { self.exec(Cmd::Split) }
+                    if item(ui, ph::TEXT_ALIGN_LEFT, if self.settings.wrap { "Quitar el ajuste de línea" } else { "Ajustar las líneas largas" }, "Alt+Z") { self.exec(Cmd::Wrap) }
                     ui.separator();
                     if item(ui, ph::PALETTE, "Apariencia", "Ctrl+,") { self.exec(Cmd::Look) }
                 });
@@ -896,6 +898,7 @@ impl eframe::App for App {
             theme: if ui.visuals().dark_mode { look.syntax_dark.clone() } else { look.syntax_light.clone() },
             line_height: look.editor_size * look.line_height,
             numbers: look.line_numbers,
+            wrap: self.settings.wrap,
         };
         let central = if cards { card(editor_fill) } else { egui::Frame::central_panel(ui.style()).fill(editor_fill) };
         egui::CentralPanel::default().frame(central).show(ui, |ui| {

@@ -1,4 +1,4 @@
-# Mide la RAM privada de Forja en reposo (diseño 7, un archivo pequeño, sin extensiones), en ventana pequeña y
+﻿# Mide la RAM privada de Forja en reposo (diseño 7, un archivo pequeño, sin extensiones), en ventana pequeña y
 # maximizada en el monitor del portátil. Con ajustes aparte (APPDATA propio), nunca los del usuario.
 # Uso: .\medir-ram.ps1 [exe…]   (por defecto target\release\forja.exe). Tarda ~10 s por exe.
 param([string[]]$Exes = @("$PSScriptRoot\target\release\forja.exe"))

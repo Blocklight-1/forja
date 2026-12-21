@@ -63,6 +63,7 @@ impl App {
             Cmd::Ext(name, id) => self.run_ext(&name, &id),
             Cmd::Help(section) => self.help(section),
             Cmd::References => self.request(Req::References),
+            Cmd::Wrap => self.settings.wrap = !self.settings.wrap,
             Cmd::Split => self.split = if self.split.is_some() { None } else { Some(self.active) },
             Cmd::Find(replace) => {
                 let f = self.find.get_or_insert_with(Find::default);
@@ -90,6 +91,7 @@ impl App {
             (ph::SWAP, "Reemplazar en el archivo", "Ctrl+H", Cmd::Find(true)),
             (ph::ARROW_RIGHT, "Ir a línea", "Ctrl+G", Cmd::Line(usize::MAX, 0)),
             (ph::COLUMNS, "Dividir el editor", "Ctrl+Mayús+D", Cmd::Split),
+            (ph::TEXT_ALIGN_LEFT, "Ajuste de línea (activar o quitar)", "Alt+Z", Cmd::Wrap),
             (ph::CHAT_CIRCLE_DOTS, "Mostrar/ocultar chat", "Ctrl+L", Cmd::Chat),
             (ph::TERMINAL_WINDOW, "Mostrar/ocultar terminal", "Ctrl+J", Cmd::Terminal),
             (ph::PLUS, "Nueva terminal", "", Cmd::NewTerminal),

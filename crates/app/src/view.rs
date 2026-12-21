@@ -20,6 +20,8 @@ pub struct Opts {
     /// Alto de línea en puntos.
     pub line_height: f32,
     pub numbers: bool,
+    /// Ajuste de línea (Alt+Z): las líneas largas siguen debajo en vez de salirse por la derecha.
+    pub wrap: bool,
 }
 
 /// Línea del documento que se ve en la fila `row`, saltando las plegadas (`hidden`, ordenadas).
@@ -127,10 +129,10 @@ fn depth_at(d: &mut Doc, line: usize) -> i32 {
 /// Con `depth` (profundidad al empezar la línea), los paréntesis de código van de colores.
 /// egui guarda en caché el resultado por contenido.
 #[allow(clippy::too_many_arguments)]
-fn lay(ui: &egui::Ui, d: &Doc, line: usize, font: &FontId, plain: Color32, lh: f32, cw: f32, vis: (usize, usize), depth: Option<i32>) -> Row {
+fn lay(ui: &egui::Ui, d: &Doc, line: usize, font: &FontId, plain: Color32, lh: f32, cw: f32, vis: (usize, usize), depth: Option<i32>, seg: Option<(usize, usize)>) -> Row {
     let r = &d.text.rope;
     let a = r.line_to_char(line);
-    let (c0, c1) = window(line_len(r, line), vis);
+    let (c0, c1) = seg.unwrap_or_else(|| window(line_len(r, line), vis));
     let text = r.slice(a + c0..a + c1).to_string();
     // Los tramos de color van en bytes desde el principio de la línea.
     let skip = r.char_to_byte(a + c0) - r.char_to_byte(a);
@@ -348,10 +350,46 @@ pub fn editor(
     let fold_w = char_w * 2.0;
     let gutter = num_w + fold_w + char_w * 0.5;
     let fg = hl.foreground(&opts.theme);
+    // Ajuste de línea: columnas que caben (cada carácter mide lo que un «0») y la primera fila de cada línea visible.
+    // shortcut: tabuladores y caracteres anchos cuentan como uno al partir; las flechas ↑↓ van por líneas, no por filas.
+    let wrap_cols = opts.wrap.then(|| (((ui.available_width() - gutter - 16.0) / char_w).floor() as usize).max(20));
+    let segs = |n: usize| wrap_cols.map_or(1, |w| n.div_ceil(w).max(1));
+    let mut wrapped = d.wrapped.take().filter(|w| Some(w.1) == wrap_cols && w.0 == d.text.version && w.2 == hidden);
+    if let (Some(w), None) = (wrap_cols, &wrapped) {
+        let (mut v, mut acc, mut l, mut hi) = (Vec::with_capacity(rows + 1), 0, 0, hidden.iter().peekable());
+        while l < total {
+            if let Some(&&(a, b)) = hi.peek().filter(|h| h.0 == l) {
+                (l, _) = (b + 1, hi.next());
+                let _ = a;
+                continue;
+            }
+            v.push(acc);
+            acc += segs(line_len(&d.text.rope, l));
+            l += 1;
+        }
+        v.push(acc);
+        wrapped = Some((d.text.version, w, hidden.clone(), v));
+    }
+    let pre = wrapped.as_ref().map(|w| &w.3);
+    let vrows = pre.map_or(rows, |p| *p.last().unwrap()).max(1);
+    // Fila en pantalla → (línea, tramo de la línea); con ajuste, el tramo n va de n·columnas a (n+1)·columnas.
+    let to_line = |row: usize| match pre {
+        None => (line_of_row(&hidden, row), 0),
+        Some(p) => {
+            let vi = p.partition_point(|&s| s <= row).saturating_sub(1);
+            (line_of_row(&hidden, vi), row - p[vi])
+        }
+    };
+    let seg_range = |seg: usize, n: usize| wrap_cols.map_or((0, n), |w| ((seg * w).min(n), ((seg + 1) * w).min(n)));
 
     let out = egui::ScrollArea::both().id_salt((&d.path, pane)).auto_shrink(false).show_viewport(ui, |ui, viewport| {
         let avail = ui.available_size();
-        let size = vec2((gutter + (d.wide as f32 + 4.0) * char_w).max(avail.x), ((rows + 3) as f32 * lh).max(avail.y));
+        // Con ajuste, todo el ancho que se ve (y lo que ocupan las columnas): así recibe los clics de toda la fila.
+        let width = match wrap_cols {
+            Some(w) => avail.x.max(viewport.width()).max(gutter + (w + 1) as f32 * char_w),
+            None => (gutter + (d.wide as f32 + 4.0) * char_w).max(avail.x),
+        };
+        let size = vec2(width, ((vrows + 3) as f32 * lh).max(avail.y));
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         let resp = ui.interact(rect, id, Sense::click_and_drag());
         let origin = rect.min;
@@ -361,11 +399,18 @@ pub fn editor(
         let text_left = gx + gutter;
         // Columnas que se ven, para maquetar solo ese tramo de las líneas largas.
         let cols = (((viewport.min.x - gutter) / char_w).max(0.0) as usize, ((viewport.max.x - gutter) / char_w).max(0.0) as usize + 1);
-        let row_at = |y: f32| (((y - origin.y) / lh).floor().max(0.0) as usize).min(rows - 1);
+        let row_at = |y: f32| (((y - origin.y) / lh).floor().max(0.0) as usize).min(vrows - 1);
+        // Tramo de línea de una fila: (línea, columnas del tramo, desplazamiento en x de su principio).
+        let row_seg = |d: &Doc, row: usize| {
+            let (line, seg) = to_line(row);
+            let (s0, s1) = seg_range(seg, line_len(&d.text.rope, line));
+            (line, seg, s0, s1, if wrap_cols.is_some() { s0 as f32 * char_w } else { 0.0 })
+        };
         let char_at = |ui: &egui::Ui, d: &Doc, p: Pos2| {
-            let line = line_of_row(&hidden, row_at(p.y));
-            let col = lay(ui, d, line, &font, fg, lh, char_w, cols, None).col(p.x - text_x, lh);
-            d.text.rope.line_to_char(line) + col.min(line_len(&d.text.rope, line))
+            let (line, _, s0, s1, off) = row_seg(d, row_at(p.y));
+            let seg = wrap_cols.map(|_| (s0, s1));
+            let col = lay(ui, d, line, &font, fg, lh, char_w, cols, None, seg).col(p.x - text_x + off, lh);
+            d.text.rope.line_to_char(line) + col.clamp(s0, s1)
         };
 
         // Ratón: clic (Mayús extiende, Alt añade un cursor), arrastre, doble y triple clic, flechas de plegado.
@@ -387,7 +432,8 @@ pub fn editor(
                     mem.request_focus(id);
                     mem.interrupt_ime();
                 });
-                let line = line_of_row(&hidden, row_at(p.y));
+                let (line, _, s0, s1, off) = row_seg(d, row_at(p.y));
+                let last_seg = s1 == line_len(&d.text.rope, line);
                 let folded = hidden.iter().any(|h| h.0 == line + 1);
                 if in_gutter && p.x >= gx + num_w {
                     if folded || can_fold(&d.text.rope, line) {
@@ -396,14 +442,14 @@ pub fn editor(
                     }
                 } else if in_gutter {
                     d.text.select_line(v, d.text.rope.line_to_char(line));
-                } else if folded && p.x > text_x + lay(ui, d, line, &font, fg, lh, char_w, cols, None).x(line_len(&d.text.rope, line)) + char_w * 0.5 {
+                } else if folded && last_seg && p.x > text_x - off + lay(ui, d, line, &font, fg, lh, char_w, cols, None, wrap_cols.map(|_| (s0, s1))).x(s1) + char_w * 0.5 {
                     d.text.toggle_fold(v, line); // clic en «⋯»
                     ui.ctx().request_repaint();
                 } else if m.shift && m.alt {
                     // Mayús+Alt: selección en columna desde aquí (línea y columna en pantalla).
                     let c = char_at(ui, d, p);
                     d.text.click(v, c, false, false);
-                    ui.data_mut(|m| m.insert_temp(id.with("columna"), (line, ((p.x - text_x) / char_w).round().max(0.0) as usize)));
+                    ui.data_mut(|m| m.insert_temp(id.with("columna"), (line, s0 + ((p.x - text_x) / char_w).round().max(0.0) as usize)));
                 } else {
                     ui.data_mut(|m| m.remove_temp::<(usize, usize)>(id.with("columna")));
                     let c = char_at(ui, d, p);
@@ -411,7 +457,8 @@ pub fn editor(
                 }
             } else if let Some((l0, c0)) = ui.data(|m| m.get_temp::<(usize, usize)>(id.with("columna"))).filter(|_| resp.dragged_by(egui::PointerButton::Primary)) {
                 // shortcut: la columna sale de la x como si todo carácter midiera lo mismo; con tabuladores o caracteres anchos se desvía.
-                let (l1, c1) = (line_of_row(&hidden, row_at(p.y)), ((p.x - text_x) / char_w).round().max(0.0) as usize);
+                let (l1, _, s0, _, _) = row_seg(d, row_at(p.y));
+                let c1 = s0 + ((p.x - text_x) / char_w).round().max(0.0) as usize;
                 let r = &d.text.rope;
                 let sels = (l0.min(l1)..=l0.max(l1))
                     .filter(|&l| !hidden.iter().any(|h| (h.0..=h.1).contains(&l)))
@@ -438,16 +485,16 @@ pub fn editor(
             }
         }
 
-        let first_row = ((viewport.min.y / lh).floor().max(0.0) as usize).min(rows - 1);
-        let last_row = ((viewport.max.y / lh).ceil() as usize).min(rows - 1);
-        let (first_line, last_line) = (line_of_row(&hidden, first_row), line_of_row(&hidden, last_row));
+        let first_row = ((viewport.min.y / lh).floor().max(0.0) as usize).min(vrows - 1);
+        let last_row = ((viewport.max.y / lh).ceil() as usize).min(vrows - 1);
+        let (first_line, last_line) = (to_line(first_row).0, to_line(last_row).0);
         if !hl.prepare(&mut d.colors, &d.text.rope, &d.path, &opts.theme, first_line, last_line) {
             ui.ctx().request_repaint(); // faltan colores: siguen en el próximo frame
         }
 
         // Profundidad de paréntesis y sangría (guías) de las líneas que se ven. Una línea en blanco toma la sangría
         // menor de las que la rodean, para que las guías no se corten en ella.
-        let depths: Vec<i32> = (first_row..=last_row).map(|row| depth_at(d, line_of_row(&hidden, row))).collect();
+        let depths: Vec<i32> = (first_row..=last_row).map(|row| depth_at(d, to_line(row).0)).collect();
         let ws = |l: usize| {
             let line = d.text.rope.line(l);
             let n: usize = line.chars().take_while(|c| *c == ' ' || *c == '\t').map(|c| if c == '\t' { 4 } else { 1 }).sum();
@@ -464,7 +511,10 @@ pub fn editor(
         let unit = d.unit.max(1);
         let guides: Vec<usize> = (first_row..=last_row)
             .map(|row| {
-                let l = line_of_row(&hidden, row);
+                let (l, seg) = to_line(row);
+                if seg > 0 {
+                    return 0; // la continuación de una línea ajustada va sin guías
+                }
                 ws(l).unwrap_or_else(|| near(l, true).unwrap_or(0).min(near(l, false).unwrap_or(0))) / unit
             })
             .collect();
@@ -492,34 +542,36 @@ pub fn editor(
         let mut wide = d.wide;
 
         for row in first_row..=last_row {
-            let line = line_of_row(&hidden, row);
+            let (line, seg, s0, s1, off) = row_seg(d, row);
             let y = origin.y + row as f32 * lh;
             let ls = rope.line_to_char(line);
             let n = line_len(rope, line);
             let le = ls + n;
+            // Lo que se ve en esta fila: la línea entera o, con ajuste, su tramo.
+            let (sa, sb, last_seg) = (ls + s0, ls + s1, s1 == n);
             wide = wide.max(n + 1);
-            let g = lay(ui, d, line, &font, fg, lh, char_w, cols, Some(depths[row - first_row]));
-            let x_of = |col: usize| text_x + g.x(col);
+            let g = lay(ui, d, line, &font, fg, lh, char_w, cols, Some(depths[row - first_row]), wrap_cols.map(|_| (s0, s1)));
+            let x_of = |col: usize| text_x + g.x(col) - off;
             // Guías de sangría: una raya fina por nivel.
             for k in 0..guides[row - first_row] {
                 let x = (text_x + (k * unit) as f32 * char_w).round() + 0.5;
                 painter.vline(x, egui::Rangef::new(y, y + lh), Stroke::new(1.0, weak.gamma_multiply(0.25)));
             }
             let span = |a: usize, b: usize, min: f32| {
-                let x0 = x_of(a.max(ls) - ls);
-                Rect::from_min_max(pos2(x0, y), pos2(x_of(b.min(le) - ls).max(x0 + min), y + lh))
+                let x0 = x_of(a.max(sa) - ls);
+                Rect::from_min_max(pos2(x0, y), pos2(x_of(b.min(sb) - ls).max(x0 + min), y + lh))
             };
 
-            for s in sels.iter().filter(|s| !s.is_empty() && s.start() <= le && s.end() > ls) {
+            for s in sels.iter().filter(|s| !s.is_empty() && s.start() <= sb && s.end() > sa) {
                 let mut r = span(s.start(), s.end(), 0.0);
-                if s.end() > le {
+                if s.end() > le && last_seg {
                     r.max.x += char_w * 0.5; // el salto de línea también va seleccionado
                 }
                 painter.rect_filled(r, 0.0, vis.selection.bg_fill);
             }
             // Coincidencias de «Buscar en el archivo» (ordenadas): solo las de esta línea.
-            let i0 = marks.partition_point(|m| m.1 < ls);
-            for &(a, b) in marks[i0..].iter().take_while(|m| m.0 <= le) {
+            let i0 = marks.partition_point(|m| m.1 < sa);
+            for &(a, b) in marks[i0..].iter().take_while(|m| m.0 <= sb) {
                 let r = span(a, b, 3.0);
                 let is_current = current == Some((a, b));
                 painter.rect_filled(r, 2.0, if is_current { mark_fill.gamma_multiply(2.4) } else { mark_fill });
@@ -527,13 +579,13 @@ pub fn editor(
                     painter.rect_stroke(r, 2.0, Stroke::new(1.0, vis.hyperlink_color), egui::StrokeKind::Outside);
                 }
             }
-            for p in pair.into_iter().flat_map(|(p, q)| [p, q]).filter(|p| (ls..le).contains(p)) {
+            for p in pair.into_iter().flat_map(|(p, q)| [p, q]).filter(|p| (sa..sb).contains(p)) {
                 painter.rect_stroke(span(p, p + 1, 4.0), 1.0, Stroke::new(1.0, weak), egui::StrokeKind::Inside);
             }
-            painter.galley(pos2(text_x + g.x(g.c0), y), g.g.clone(), fg);
+            painter.galley(pos2(text_x + g.x(g.c0) - off, y), g.g.clone(), fg);
 
             // Errores: subrayado y el mensaje al pasar el ratón.
-            for (a, b, diag) in diag_spans.iter().filter(|(a, b, _)| *a <= le && *b > ls) {
+            for (a, b, diag) in diag_spans.iter().filter(|(a, b, _)| *a <= sb && *b > sa) {
                 let r = span(*a, *b, 4.0);
                 painter.hline(r.x_range(), y + lh - 1.5, Stroke::new(1.5, severity_color(diag.severity)));
                 if hover.is_some_and(|p| r.contains(p)) {
@@ -542,7 +594,7 @@ pub fn editor(
                 }
             }
 
-            let folded = hidden.iter().any(|h| h.0 == line + 1);
+            let folded = last_seg && hidden.iter().any(|h| h.0 == line + 1);
             if folded {
                 let x = x_of(n) + char_w * 0.6;
                 let pill = Rect::from_min_size(pos2(x, y + lh * 0.18), vec2(char_w * 2.6, lh * 0.64));
@@ -550,17 +602,19 @@ pub fn editor(
                 painter.text(pill.center(), Align2::CENTER_CENTER, "⋯", font.clone(), strong);
             }
             if focused {
-                for s in sels.iter().filter(|s| (ls..=le).contains(&s.head)) {
+                for s in sels.iter().filter(|s| (sa..sb).contains(&s.head) || s.head == sb && last_seg) {
                     let w = if *s == primary { vis.text_cursor.stroke.width } else { vis.text_cursor.stroke.width * 0.75 };
                     painter.rect_filled(Rect::from_min_size(pos2(x_of(s.head - ls), y), vec2(w, lh)), 0.0, vis.text_cursor.stroke.color);
                 }
             }
 
-            margin.push((line, y, folded));
+            if seg == 0 {
+                margin.push((line, y, hidden.iter().any(|h| h.0 == line + 1)));
+            }
 
             // Carácter de una palabra bajo el ratón, para pedir su documentación.
             if let Some(p) = hover.filter(|p| p.x >= text_left && p.y >= y && p.y < y + lh) {
-                let near = g.col(p.x - text_x, lh).min(n);
+                let near = g.col(p.x - text_x + off, lh).clamp(s0, s1);
                 let c = if p.x < x_of(near) { near.checked_sub(1) } else { Some(near) };
                 if let Some(c) = c.filter(|&c| c < n && x_of(c) <= p.x && p.x <= x_of(c + 1)) {
                     hovered = is_word(rope.char(ls + c)).then_some(ls + c);
@@ -591,9 +645,14 @@ pub fn editor(
         }
 
         // Rectángulo del cursor principal, aunque esté fuera de la vista.
-        let row = row_of_line(&hidden, cur_line);
-        let g = lay(ui, d, cur_line, &font, fg, lh, char_w, cols, None);
-        let x = text_x + g.x(primary.head - d.text.rope.line_to_char(cur_line));
+        let col = primary.head - d.text.rope.line_to_char(cur_line);
+        let n = line_len(&d.text.rope, cur_line);
+        let seg = wrap_cols.map_or(0, |w| (col / w).min(segs(n) - 1));
+        let row = pre.map_or(row_of_line(&hidden, cur_line), |p| p[row_of_line(&hidden, cur_line)]) + seg;
+        let (s0, s1) = seg_range(seg, n);
+        let off = if wrap_cols.is_some() { s0 as f32 * char_w } else { 0.0 };
+        let g = lay(ui, d, cur_line, &font, fg, lh, char_w, cols, None, wrap_cols.map(|_| (s0, s1)));
+        let x = text_x + g.x(col) - off;
         let cursor = Rect::from_min_size(pos2(x, origin.y + row as f32 * lh), vec2(2.0, lh));
         if focused {
             if let Some(t) = &preedit {
@@ -621,7 +680,10 @@ pub fn editor(
             let r = &d.text.rope;
             let (mut text, mut starts, mut n) = (String::new(), Vec::new(), 0);
             for row in first_row..=last_row {
-                let line = line_of_row(&hidden, row);
+                let (line, seg) = to_line(row);
+                if seg > 0 {
+                    continue;
+                }
                 let a = r.line_to_char(line);
                 let (c0, c1) = window(line_len(r, line), cols);
                 starts.push((line, n, c0, c1));
@@ -652,6 +714,7 @@ pub fn editor(
         (cursor, hovered.filter(|_| !over_diag))
     });
     ui.data_mut(|m| m.insert_temp(id, preedit));
+    d.wrapped = wrapped;
     let (cursor, hovered) = out.inner;
     (cursor, typed, hovered)
 }

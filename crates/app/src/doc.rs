@@ -36,6 +36,9 @@ pub(crate) struct Doc {
     pub(crate) depths: Vec<i32>,
     /// Columnas de un nivel de sangría (guías), calculado al abrir.
     pub(crate) unit: usize,
+    /// Con ajuste de línea: (versión, columnas, plegados) y primera fila en pantalla de cada línea visible
+    /// (más el total al final). Se rehace al cambiar cualquiera de las tres cosas.
+    pub(crate) wrapped: Option<(u64, usize, Vec<(usize, usize)>, Vec<usize>)>,
 }
 
 pub(crate) fn mtime(path: &Path) -> Option<std::time::SystemTime> {
@@ -142,7 +145,7 @@ impl Doc {
     pub(crate) fn new(path: PathBuf, text: &str, disk: Disk, readonly: Option<Warn>) -> Doc {
         let mtime = mtime(&path);
         let text = Buffer::new(text);
-        Doc { path, text, readonly, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal: None, preview_text: None, changed: false, mtime, conflict: false, help: false, backup: None, seen: (0, 0.0), depths: vec![0], unit: 0 }
+        Doc { path, text, readonly, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal: None, preview_text: None, changed: false, mtime, conflict: false, help: false, backup: None, seen: (0, 0.0), depths: vec![0], unit: 0, wrapped: None }
     }
 
     /// Cursor principal de la vista de la izquierda.
