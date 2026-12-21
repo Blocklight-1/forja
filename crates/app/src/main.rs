@@ -443,7 +443,7 @@ enum Page {
     About,
 }
 
-/// Avisos de copyright y licencias de todo lo que va dentro de forja.exe (generado por scratchpad/py/licencias.py).
+/// Avisos de copyright y licencias de todo lo que va dentro de forja.exe (generado con `py licencias.py`).
 const LICENSES: &str = include_str!("../assets/licencias.txt");
 
 #[derive(Default)]
@@ -2818,6 +2818,7 @@ impl App {
             selection: d.map(|d| d.text.rope.slice(sel.0..sel.1).to_string()).unwrap_or_default(),
             root: self.root.clone(),
             perms,
+            restricted: self.restricted(),
         };
         let slot: Slot<ext::Out> = Arc::new(Mutex::new(None));
         let (s, wake) = (slot.clone(), self.lsp.wake.clone());

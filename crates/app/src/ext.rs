@@ -51,6 +51,8 @@ pub struct Job {
     pub selection: String,
     pub root: Option<PathBuf>,
     pub perms: Vec<String>,
+    /// Modo restringido: la carpeta aún no es de confianza y no se escribe en ella.
+    pub restricted: bool,
 }
 
 /// Lo que pide la orden al acabar, para que Forja lo aplique.
@@ -134,7 +136,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
         }
     })?;
     l.func_wrap("forja", "write_file", |c: Caller<'_, Host>, p: i32, plen: i32, d: i32, dlen: i32| {
-        if !c.data().can("disco") {
+        if !c.data().can("disco") || c.data().job.restricted {
             return -1;
         }
         let (Some(file), Some(data)) = (read_str(&c, p, plen).and_then(|rel| c.data().inside(&rel)), read_str(&c, d, dlen)) else { return -2 };
@@ -189,7 +191,7 @@ mod tests {
     use super::*;
 
     fn job(perms: &[&str]) -> Job {
-        Job { command: "mayus".into(), text: "hola".into(), selection: "abc ñ".into(), root: Some(std::env::temp_dir()), perms: perms.iter().map(|p| p.to_string()).collect() }
+        Job { command: "mayus".into(), text: "hola".into(), selection: "abc ñ".into(), root: Some(std::env::temp_dir()), perms: perms.iter().map(|p| p.to_string()).collect(), restricted: false }
     }
 
     /// La extensión de ejemplo del repositorio: pasa la selección a mayúsculas y avisa.
@@ -242,6 +244,33 @@ mod tests {
         assert_eq!((out.notes.as_slice(), out.runs.len()), (&["sin permiso".to_owned()][..], 0));
         let out = run(&wasm, job(&["procesos"]));
         assert_eq!((out.notes.last().map(String::as_str), out.runs.as_slice()), (Some("con permiso"), &["calc".to_owned()][..]));
+    }
+
+    #[test]
+    fn no_write_when_restricted() {
+        // Con permiso de disco escribe; en modo restringido, -1 y el archivo no se toca.
+        let dir = std::env::temp_dir().join("forja-ext-restringido");
+        let _ = fs::remove_dir_all(&dir);
+        let wat = r#"(module
+            (import "forja" "write_file" (func $w (param i32 i32 i32 i32) (result i32)))
+            (import "forja" "notify" (func $notify (param i32 i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "a.txt")
+            (data (i32.const 16) "hola")
+            (data (i32.const 32) "negado")
+            (func (export "run")
+              (if (i32.eq (call $w (i32.const 0) (i32.const 5) (i32.const 16) (i32.const 4)) (i32.const -1))
+                (then (call $notify (i32.const 32) (i32.const 6))))))"#;
+        let wasm = wat::parse_str(wat).unwrap();
+        let mut j = job(&["disco"]);
+        (j.root, j.restricted) = (Some(dir.clone()), true);
+        assert_eq!(run(&wasm, j).notes, ["negado"]);
+        assert!(!dir.join("a.txt").exists());
+        let mut j = job(&["disco"]);
+        j.root = Some(dir.clone());
+        assert!(run(&wasm, j).notes.is_empty());
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "hola");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

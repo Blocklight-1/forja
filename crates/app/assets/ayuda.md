@@ -253,7 +253,7 @@ Hay dos clases de extensión, y una misma puede llevar las dos cosas:
 | `set_selection(ptr, largo)` | Sustituye lo seleccionado |
 | `notify(ptr, largo)` | Muestra un aviso (y queda en la campana) |
 | `read_file(ruta, largo, ptr, cap) -> largo` | Lee un archivo de la carpeta abierta (permiso `disco`) |
-| `write_file(ruta, largo, datos, largo) -> 0` | Escribe un archivo de la carpeta abierta (permiso `disco`) |
+| `write_file(ruta, largo, datos, largo) -> 0` | Escribe un archivo de la carpeta abierta (permiso `disco`; en modo restringido, -1) |
 | `run(ptr, largo) -> 0` | Ejecuta una orden en la terminal de Forja, a la vista (permiso `procesos`) |
 | `http_get(url, largo, ptr, cap) -> largo` | Descarga una dirección http(s) (permiso `red`, 20 s como mucho) |
 
