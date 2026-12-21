@@ -136,15 +136,17 @@ Orden de trabajo, por uso diario:
 
 ## Plan del hito 13: lo que aún falta frente a VS Code (decidido en entrevista el 21-12-2026, sin empezar)
 
-Orden: por uso diario (lo de cada minuto primero; los trabajos grandes al final).
+Orden (cambiado en entrevista el 21-12-2026; el prompt para hacerlo está en `PROMPT_HITO_13.md`): primero los dos fallos conocidos del hito 12, partir `main.rs` en módulos sin cambiar nada de lo que hace, y recuperar lo no guardado junto con el historial local. Después, la lista de abajo por uso diario. El panel de consumo va tras el punto 6.
 
 1. **Editor**: comentar y descomentar con Ctrl+/ según el lenguaje; ajuste de línea (Alt+Z); Ctrl+Mayús+L (todas las coincidencias) y selección en columna (Mayús+Alt+arrastrar); guías de sangría y paréntesis de colores.
 2. **Archivos y ventana**: menú contextual del árbol (renombrar, borrar a la Papelera, copiar ruta, abrir en el Explorador, nuevo archivo aquí); arrastrar archivos y carpetas a la ventana; reabrir la última pestaña cerrada (Ctrl+Mayús+T) y autoguardado opcional; visor de imágenes (.png, .jpg, .gif, .svg).
-   - **Abrir PDF** (pedido el 21-12-2026, lo más completo posible; motor sin decidir): ver páginas, zoom, buscar, seleccionar y copiar texto, índice y enlaces. Opciones por comprobar: el lector de PDF que trae Windows (casi sin peso, pero en principio solo da las páginas como imagen, sin texto) o PDFium, el de Chrome (completo; una DLL de varios MB). En los dos casos, solo se dibujan las páginas visibles y se sueltan al alejarse, para no llenar la memoria.
+   - **Visor web** (decidido): panel al lado del código con WebView2, el motor de Edge que ya trae Windows. Abre archivos .html y el servidor local (localhost), con JavaScript, recarga al guardar y anchos de móvil, tableta y escritorio. Medido con un visor mínimo (`wry`) y una página sencilla: 8 procesos y 116 MB mientras está abierto, ninguno al cerrarlo; exe de prueba de 0,7 MB. A tener en cuenta: es una ventana nativa encima de la de egui, así que tapa los menús y avisos que caigan sobre ella; hay que ocultarla mientras se ven. Sus datos, en la carpeta de Forja.
+   - **Abrir PDF** (decidido): visor lo más completo posible (páginas, zoom, buscar, seleccionar y copiar texto, índice y enlaces) con PDFium, el motor de Chrome (BSD y Apache 2.0; sus avisos van en las licencias). La DLL de 64 bits ocupa 7,5 MB: se reparte comprimida junto a Forja (unos 4 MB) y se descomprime al abrir el primer PDF, comprobando que es la esperada. Se carga solo con un PDF abierto. Medido con una versión antigua de 32 bits y un PDF de 60 páginas: 1,5 MB al abrirlo, 8,6 MB por página dibujada a 150 ppp y 3,3 MB tras pasarlas todas soltando cada una; por eso solo se guardan las visibles. Descartado: motor propio (meses para algo peor), compilar PDFium recortado y hayro (Rust; sin confirmar que saque texto). Es C++ y lee archivos ajenos: hay que actualizarlo.
 3. **Sin congelarse**: búsqueda en el proyecto, reemplazar todo y git en otro hilo con progreso (hoy van en el de la ventana y en un repositorio enorme se congelaría).
 4. **Ayuda de lenguaje (LSP)**: arreglos rápidos (acciones de código, Ctrl+.); ayuda de parámetros al escribir y pistas en línea (inlay hints); buscar símbolo en el proyecto (Ctrl+T) y ruta encima del editor (archivo › clase › función); resaltar las otras apariciones del símbolo.
 5. **Git**: marcas en el margen (añadido, cambiado, borrado) y blame; diferencias lado a lado y resolver conflictos de merge; panel de problemas de todo el proyecto.
-6. **Quejas de VS Code**: cerrar sin preguntar guardando copia de lo no guardado (hot exit); prueba automática de uso largo para fugas de memoria; terminal de verdad con el pseudoconsola de Windows (ConPTY: colores y programas interactivos).
+6. **Quejas de VS Code**: cerrar sin preguntar guardando copia de lo no guardado (hot exit; se adelanta, junto con el **historial local**: una versión en cada guardado, para volver atrás sin git); prueba automática de uso largo para fugas de memoria; terminal de verdad con el pseudoconsola de Windows (ConPTY: colores y programas interactivos).
+   - **Panel de consumo** (decidido): RAM de Forja, de cada servidor de lenguaje, de cada terminal y del visor web, con botón para parar cada uno.
 7. **Ajustes**: buscador en Ajustes; atajos configurables (Ajustes › Atajos); aviso discreto de versión nueva en la campana, desactivado de serie.
 
 8. **Modo portátil (opcional)**: solo si junto a `forja.exe` hay una carpeta `portable`, los ajustes, las conversaciones y las extensiones van ahí en lugar de `%APPDATA%\forja`. Sin esa carpeta, todo sigue igual. Las API keys siguen en el Administrador de credenciales de cada equipo.
@@ -154,6 +156,10 @@ Descartado por ahora: depurador (DAP).
 Fallos conocidos del hito 12, por arreglar (encontrados al repasar el 21-12-2026):
 - `assets/licencias.txt` es del 19-12-2026 y no incluye `wasmi` ni sus dependencias, que ya van dentro del exe. Hay que regenerarlo antes de repartir Forja a nadie.
 - `write_file` de las extensiones no mira el modo restringido: una extensión con permiso de disco escribe en una carpeta en la que aún no se confía.
+
+Para el hito 14 (decidido): visor hexadecimal para binarios, CSV como tabla, peticiones HTTP desde un archivo `.http`, seguir un registro en vivo, mensaje de commit escrito por el chat, lista de TODO y FIXME, y una sesión por proyecto.
+
+Propuesto y no aceptado: bloquear los servidores de lenguaje en modo restringido. Siguen funcionando, aunque algunos ejecutan código del proyecto al abrirlo.
 
 Contemplado, sin decidir: **cuenta de GitHub dentro de Forja** para publicar repositorios (ver el análisis más abajo, en Notas).
 
