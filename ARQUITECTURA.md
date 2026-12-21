@@ -140,6 +140,7 @@ Orden: por uso diario (lo de cada minuto primero; los trabajos grandes al final)
 
 1. **Editor**: comentar y descomentar con Ctrl+/ según el lenguaje; ajuste de línea (Alt+Z); Ctrl+Mayús+L (todas las coincidencias) y selección en columna (Mayús+Alt+arrastrar); guías de sangría y paréntesis de colores.
 2. **Archivos y ventana**: menú contextual del árbol (renombrar, borrar a la Papelera, copiar ruta, abrir en el Explorador, nuevo archivo aquí); arrastrar archivos y carpetas a la ventana; reabrir la última pestaña cerrada (Ctrl+Mayús+T) y autoguardado opcional; visor de imágenes (.png, .jpg, .gif, .svg).
+   - **Abrir PDF** (pedido el 21-12-2026, lo más completo posible; motor sin decidir): ver páginas, zoom, buscar, seleccionar y copiar texto, índice y enlaces. Opciones por comprobar: el lector de PDF que trae Windows (casi sin peso, pero en principio solo da las páginas como imagen, sin texto) o PDFium, el de Chrome (completo; una DLL de varios MB). En los dos casos, solo se dibujan las páginas visibles y se sueltan al alejarse, para no llenar la memoria.
 3. **Sin congelarse**: búsqueda en el proyecto, reemplazar todo y git en otro hilo con progreso (hoy van en el de la ventana y en un repositorio enorme se congelaría).
 4. **Ayuda de lenguaje (LSP)**: arreglos rápidos (acciones de código, Ctrl+.); ayuda de parámetros al escribir y pistas en línea (inlay hints); buscar símbolo en el proyecto (Ctrl+T) y ruta encima del editor (archivo › clase › función); resaltar las otras apariciones del símbolo.
 5. **Git**: marcas en el margen (añadido, cambiado, borrado) y blame; diferencias lado a lado y resolver conflictos de merge; panel de problemas de todo el proyecto.
@@ -149,6 +150,10 @@ Orden: por uso diario (lo de cada minuto primero; los trabajos grandes al final)
 8. **Modo portátil (opcional)**: solo si junto a `forja.exe` hay una carpeta `portable`, los ajustes, las conversaciones y las extensiones van ahí en lugar de `%APPDATA%\forja`. Sin esa carpeta, todo sigue igual. Las API keys siguen en el Administrador de credenciales de cada equipo.
 
 Descartado por ahora: depurador (DAP).
+
+Fallos conocidos del hito 12, por arreglar (encontrados al repasar el 21-12-2026):
+- `assets/licencias.txt` es del 19-12-2026 y no incluye `wasmi` ni sus dependencias, que ya van dentro del exe. Hay que regenerarlo antes de repartir Forja a nadie.
+- `write_file` de las extensiones no mira el modo restringido: una extensión con permiso de disco escribe en una carpeta en la que aún no se confía.
 
 Contemplado, sin decidir: **cuenta de GitHub dentro de Forja** para publicar repositorios (ver el análisis más abajo, en Notas).
 
