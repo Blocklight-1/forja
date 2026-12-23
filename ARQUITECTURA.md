@@ -155,6 +155,8 @@ Descartado por ahora: depurador (DAP).
 
 Recuperar lo no guardado e historial local (decidido en entrevista el 21-12-2026): historial de 30 días y 200 MB en total (al pasarse, fuera lo más viejo; se recorta al abrir Forja, en otro hilo); copia de lo no guardado 2 s después de dejar de escribir; los archivos de más de 10 MB no entran en el historial (la copia de lo no guardado se hace siempre). Almacén en `%APPDATA%\forja\copias`. La recuperación solo se hace al abrir Forja sin archivo en la orden.
 
+Visor de imágenes (decidido en entrevista el 21-12-2026): con el crate `image` (ya iba dentro por eframe; se activan png, jpeg, gif, bmp, ico y webp: el exe pasa de 25,1 a 26,3 MB). Los `.svg`, en el visor web.
+
 Fallos conocidos del hito 12, por arreglar (encontrados al repasar el 21-12-2026):
 - `assets/licencias.txt` es del 19-12-2026 y no incluye `wasmi` ni sus dependencias, que ya van dentro del exe. Hay que regenerarlo antes de repartir Forja a nadie.
 - `write_file` de las extensiones no mira el modo restringido: una extensión con permiso de disco escribe en una carpeta en la que aún no se confía.

@@ -43,6 +43,14 @@ impl App {
             self.active = i;
             return;
         }
+        if image_view::is_image(&path) {
+            let mut d = Doc::new(path.clone(), "", Disk::default(), None);
+            d.image = Some(image_view::ImageView::open(&path, self.lsp.wake.clone()));
+            forja_config::remember(&mut self.settings.recent_files, &path);
+            self.docs.push(d);
+            self.active = self.docs.len() - 1;
+            return;
+        }
         match disk::read(&path) {
             Ok((text, disk, Some(Warn::Binary))) if !self.muted("binario") => {
                 (self.modal, self.modal_mute) = (Some(Modal::Binary(path, text, disk)), false);
@@ -167,6 +175,21 @@ impl App {
         let now = ctx.input(|i| i.time);
         for d in self.docs.iter_mut().filter(|d| !d.help) {
             let v = d.text.version;
+            // Guardar automáticamente: 1 s después de dejar de escribir (lo mide `seen`, como la copia).
+            if self.settings.autosave && d.dirty && d.readonly.is_none() {
+                if d.seen.0 != v {
+                    d.seen = (v, now);
+                }
+                let wait = d.seen.1 + 1.0 - now;
+                if wait > 0.0 {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+                } else if let Err(e) = d.save() {
+                    self.toasts.error(format!("No se pudo guardar {}: {e}", d.path.display()));
+                    self.settings.autosave = false; // que no lo reintente en cada frame
+                } else {
+                    self.versions = None;
+                }
+            }
             if !d.dirty {
                 if d.backup.take().is_some() {
                     backup::drop_unsaved(&backup::root(), &d.path);
@@ -245,6 +268,9 @@ impl App {
     pub(crate) fn close(&mut self, i: usize) {
         if self.confirm_discard(i) {
             let d = self.docs.remove(i);
+            if !d.help {
+                self.closed.push(d.path.clone());
+            }
             if d.backup.is_some() {
                 backup::drop_unsaved(&backup::root(), &d.path); // cerrada sin guardar: lo descartado no vuelve
             }
@@ -298,6 +324,48 @@ impl App {
         }
     }
 
+    /// Ctrl+Mayús+T: vuelve a abrir la última pestaña cerrada.
+    pub(crate) fn reopen(&mut self) {
+        while let Some(p) = self.closed.pop() {
+            if p.is_file() {
+                return self.open(p);
+            }
+        }
+    }
+
+    /// Renombra o mueve un archivo o carpeta; las pestañas abiertas de dentro pasan a la ruta nueva.
+    pub(crate) fn move_path(&mut self, from: &Path, to: &Path) {
+        if let Err(e) = fs::create_dir_all(to.parent().unwrap_or(to)).and_then(|()| fs::rename(from, to)) {
+            return self.toasts.error(format!("No se pudo renombrar {}: {e}", from.display()));
+        }
+        for d in self.docs.iter_mut().filter(|d| d.path.starts_with(from)) {
+            if let Some(s) = self.lsp.get(&d.path) {
+                s.close(&d.path);
+            }
+            d.path = to.join(d.path.strip_prefix(from).unwrap_or(Path::new("")));
+            d.changed = true;
+        }
+        self.dirs.clear();
+        self.toasts.add(format!("Renombrado a {}", to.file_name().unwrap_or_default().to_string_lossy()));
+    }
+
+    /// Manda un archivo o carpeta a la Papelera, después de preguntar. Sus pestañas sin cambios se cierran.
+    pub(crate) fn trash(&mut self, path: &Path) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let ok = MessageDialog::new().set_title("Forja").set_description(format!("¿Mandar {name} a la Papelera?")).set_buttons(MessageButtons::YesNo).show();
+        if ok != MessageDialogResult::Yes {
+            return;
+        }
+        if let Err(e) = to_trash(path) {
+            return self.toasts.error(format!("No se pudo mandar {name} a la Papelera: {e}"));
+        }
+        while let Some(i) = self.docs.iter().position(|d| d.path.starts_with(path) && !d.dirty) {
+            self.close(i);
+        }
+        self.dirs.clear();
+        self.toasts.add(format!("{name} está en la Papelera"));
+    }
+
     pub(crate) fn tree(&mut self, ui: &mut egui::Ui, dir: &Path, depth: usize, parent: Option<egui::Id>) {
         let entries = self.dirs.entry(dir.to_path_buf()).or_insert_with(|| read_dir_sorted(dir)).clone();
         let active = self.docs.get(self.active).map(|d| d.path.clone());
@@ -316,6 +384,38 @@ impl App {
                     ui.memory_mut(|m| m.request_focus(p));
                 }
             }
+            // Clic derecho: lo que se puede hacer con ese archivo o carpeta.
+            r.context_menu(|ui| {
+                let here = if is_dir { path.clone() } else { path.parent().map(Path::to_path_buf).unwrap_or_default() };
+                if item(ui, ph::FILE_PLUS, "Nuevo archivo aquí…", "") {
+                    self.new_in = here.clone();
+                    self.palette = Some(Palette::new(Mode::New(false), String::new()));
+                }
+                if item(ui, ph::FOLDER_PLUS, "Nueva carpeta aquí…", "") {
+                    self.new_in = here;
+                    self.palette = Some(Palette::new(Mode::New(true), String::new()));
+                }
+                ui.separator();
+                if item(ui, ph::PENCIL_SIMPLE, "Renombrar…", "") {
+                    self.new_in = path.clone();
+                    self.palette = Some(Palette::new(Mode::Move, name.clone()));
+                }
+                if item(ui, ph::TRASH, "Mandar a la Papelera", "") {
+                    self.trash(&path);
+                }
+                ui.separator();
+                if item(ui, ph::COPY, "Copiar la ruta", "") {
+                    ui.ctx().copy_text(path.display().to_string());
+                }
+                if let Some(rel) = self.root.as_ref().and_then(|r| path.strip_prefix(r).ok()) {
+                    if item(ui, ph::COPY_SIMPLE, "Copiar la ruta relativa", "") {
+                        ui.ctx().copy_text(rel.display().to_string());
+                    }
+                }
+                if item(ui, ph::FOLDER_OPEN, "Mostrar en el Explorador", "") {
+                    let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+                }
+            });
             if r.clicked() {
                 if !is_dir {
                     self.open(path.clone());
@@ -441,4 +541,27 @@ impl App {
             d.mtime = now;
         }
     }
+}
+
+/// Papelera de Windows: la misma que usa el Explorador, así que se puede recuperar desde allí.
+#[cfg(windows)]
+fn to_trash(p: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW};
+    let from: Vec<u16> = p.as_os_str().encode_wide().chain([0, 0]).collect();
+    let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
+    op.wFunc = FO_DELETE;
+    op.pFrom = from.as_ptr();
+    op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as _;
+    match unsafe { SHFileOperationW(&mut op) } {
+        0 if op.fAnyOperationsAborted == 0 => Ok(()),
+        0 => Err(io::Error::other("cancelado")),
+        e => Err(io::Error::other(format!("Windows devolvió el código {e:#x}"))),
+    }
+}
+
+#[cfg(not(windows))]
+fn to_trash(p: &Path) -> io::Result<()> {
+    // shortcut: fuera de Windows se borra del todo; si Forja llega a otros sistemas, usar su papelera.
+    if p.is_dir() { fs::remove_dir_all(p) } else { fs::remove_file(p) }
 }

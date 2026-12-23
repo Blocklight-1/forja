@@ -64,6 +64,7 @@ impl App {
             Cmd::Help(section) => self.help(section),
             Cmd::References => self.request(Req::References),
             Cmd::Wrap => self.settings.wrap = !self.settings.wrap,
+            Cmd::Move(from, to) => self.move_path(&from, &to),
             Cmd::Split => self.split = if self.split.is_some() { None } else { Some(self.active) },
             Cmd::Find(replace) => {
                 let f = self.find.get_or_insert_with(Find::default);
@@ -134,6 +135,17 @@ impl App {
         let items: Vec<(String, String, Cmd)> = if p.mode == Mode::Rename {
             let name = p.query.trim();
             if name.is_empty() { Vec::new() } else { vec![(format!("{}  Renombrar a «{name}» en todo el proyecto", ph::PENCIL_SIMPLE), "Intro".into(), Cmd::Rename(name.to_owned()))] }
+        } else if p.mode == Mode::Move {
+            match new_path(self.new_in.parent().unwrap_or(&root), &p.query) {
+                Ok(to) => {
+                    let rel = to.strip_prefix(&root).unwrap_or(&to).display().to_string();
+                    vec![(format!("{}  Renombrar a {rel}", ph::PENCIL_SIMPLE), "Intro".into(), Cmd::Move(self.new_in.clone(), to))]
+                }
+                Err(e) => {
+                    why = e;
+                    Vec::new()
+                }
+            }
         } else if let Mode::New(folder) = p.mode {
             match new_path(&self.new_in, &p.query) {
                 Ok(path) => {
@@ -192,7 +204,7 @@ impl App {
                     let hint = match p.mode {
                         Mode::Files => "Nombre del archivo",
                         Mode::Line => "Número de línea (y :columna)",
-                        Mode::Rename => "Nombre nuevo",
+                        Mode::Rename | Mode::Move => "Nombre nuevo",
                         Mode::New(false) => "Nombre del archivo nuevo (también con carpetas: src/nuevo.rs)",
                         Mode::New(true) => "Nombre de la carpeta nueva",
                         Mode::Commands => "Escribe una orden",
@@ -232,7 +244,7 @@ impl App {
                             ui.weak(match p.mode {
                                 Mode::Files if self.files.is_empty() => "Abre una carpeta para buscar archivos",
                                 Mode::Line => "Escribe un número de línea",
-                                Mode::Rename => "Escribe el nombre nuevo",
+                                Mode::Rename | Mode::Move => "Escribe el nombre nuevo",
                                 _ => why,
                             });
                         }

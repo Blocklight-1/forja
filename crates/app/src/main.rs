@@ -11,6 +11,7 @@ mod extensions;
 mod files;
 mod git;
 mod git_panel;
+mod image_view;
 mod keys;
 mod lang;
 mod look;
@@ -158,6 +159,8 @@ struct App {
     new_in: PathBuf,
     outline: Outline,
     /// Commits del archivo activo (Historial), y de qué archivo son.
+    /// Pestañas cerradas, la última al final (Ctrl+Mayús+T).
+    closed: Vec<PathBuf>,
     history: Option<(PathBuf, Result<Vec<git::Commit>, String>)>,
     /// Versiones del historial local del archivo del panel Historial (se vuelven a leer al guardar).
     versions: Option<(PathBuf, Vec<(u64, PathBuf)>)>,
@@ -276,6 +279,8 @@ enum Mode {
     New(bool),
     /// Nombre nuevo para el símbolo del cursor (F2).
     Rename,
+    /// Renombrar o mover el archivo o carpeta de `new_in`.
+    Move,
 }
 
 /// Barra de buscar y reemplazar dentro del archivo (Ctrl+F, Ctrl+H).
@@ -320,6 +325,7 @@ enum Cmd {
     Find(bool),
     Split,
     Wrap,
+    Move(PathBuf, PathBuf),
     Rename(String),
     References,
     Back(bool),
@@ -471,6 +477,11 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.backups(ctx);
+        // Archivos o carpetas soltados en la ventana: una carpeta pasa a ser la abierta; los archivos, pestañas.
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+        for p in dropped {
+            if p.is_dir() { self.set_root(p) } else { self.open(p) }
+        }
         for p in &mut self.procs {
             p.poll();
         }
@@ -536,6 +547,10 @@ impl eframe::App for App {
                     if item(ui, ph::FILES, "Ir a archivo…", "Ctrl+P") { self.exec(Cmd::GoToFile) }
                     if item(ui, ph::FLOPPY_DISK, "Guardar", "Ctrl+S") { self.save_active() }
                     if item(ui, ph::X, "Cerrar pestaña", "Ctrl+W") { self.exec(Cmd::Close) }
+                    if item(ui, ph::ARROW_U_UP_LEFT, "Reabrir la pestaña cerrada", "Ctrl+Mayús+T") { self.reopen() }
+                    ui.separator();
+                    let auto = if self.settings.autosave { "Guardar automáticamente: sí" } else { "Guardar automáticamente: no" };
+                    if item(ui, ph::FLOPPY_DISK_BACK, auto, "") { self.settings.autosave = !self.settings.autosave }
                 });
                 self.take_focus(Zone::Menu, &archivo.response);
                 // Las órdenes del editor llegan como si se hubieran pulsado sus teclas: hacen lo mismo y no hay
@@ -556,11 +571,13 @@ impl eframe::App for App {
                     ui.separator();
                     if item(ui, ph::MAGNIFYING_GLASS, "Buscar en el archivo", "Ctrl+F") { self.exec(Cmd::Find(false)) }
                     if item(ui, ph::SWAP, "Reemplazar en el archivo", "Ctrl+H") { self.exec(Cmd::Find(true)) }
+                    if item(ui, ph::HASH, "Comentar o descomentar", "Ctrl+/") { keys = key(Kk::Slash, Mm::COMMAND) }
                     if item(ui, ph::FOLDER_SIMPLE, "Buscar y reemplazar en el proyecto", "Ctrl+Mayús+F") { self.exec(Cmd::Show(Tab::Search)) }
                 });
                 let seleccion = ui.menu_button("Selección", |ui| {
                     if item(ui, ph::SELECTION_ALL, "Seleccionar todo", "Ctrl+A") { keys = key(Kk::A, Mm::COMMAND) }
                     if item(ui, ph::SELECTION_PLUS, "Añadir la siguiente coincidencia", "Ctrl+D") { keys = key(Kk::D, Mm::COMMAND) }
+                    if item(ui, ph::LIST_CHECKS, "Todas las coincidencias", "Ctrl+Mayús+L") { keys = key(Kk::L, Mm::COMMAND | Mm::SHIFT) }
                     if item(ui, ph::ARROW_LINE_UP, "Añadir cursor arriba", "Ctrl+Alt+↑") { keys = key(Kk::ArrowUp, Mm::COMMAND | Mm::ALT) }
                     if item(ui, ph::ARROW_LINE_DOWN, "Añadir cursor abajo", "Ctrl+Alt+↓") { keys = key(Kk::ArrowDown, Mm::COMMAND | Mm::ALT) }
                     if item(ui, ph::CURSOR_TEXT, "Un solo cursor", "Esc") { keys = key(Kk::Escape, Mm::NONE) }
@@ -979,6 +996,9 @@ impl eframe::App for App {
             let marks = marks.to_vec();
             if let Some(d) = self.docs.get_mut(self.active).filter(|d| d.help) {
                 help_view(ui, d, &mut self.md);
+            } else if let Some(d) = self.docs.get_mut(self.active).filter(|d| d.image.is_some()) {
+                let name = d.path.display().to_string();
+                d.image.as_mut().unwrap().ui(ui, &name);
             } else if let Some(j) = self.split.filter(|&j| j < self.docs.len()) {
                 // Editor dividido: el activo a la izquierda y otro (o el mismo) a la derecha.
                 let names: Vec<String> = self.docs.iter().map(|d| d.name()).collect();

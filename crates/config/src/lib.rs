@@ -245,6 +245,8 @@ pub struct Settings {
     pub mode: Mode,
     /// Ajuste de línea en el editor (Alt+Z).
     pub wrap: bool,
+    /// Guardar solo un segundo después de dejar de escribir (Archivo › Guardar automáticamente).
+    pub autosave: bool,
     pub look: Look,
     /// Diseños guardados por el usuario.
     pub mine: Vec<Look>,

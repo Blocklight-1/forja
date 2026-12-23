@@ -29,13 +29,23 @@ Esta guía está en la columna de la derecha; a la izquierda tienes el índice. 
 - **Crear un archivo**: `Ctrl+N`, Archivo › Nuevo archivo… o el botón de la hoja con + en la cabecera del árbol. Escribe el nombre e Intro: se crea junto al archivo activo (o en la carpeta abierta) y se abre. Puede llevar carpetas: `src/nuevo.rs` crea también `src`.
 - **Crear una carpeta**: Archivo › Nueva carpeta… o el botón de la carpeta con + del árbol.
 - No se puede crear nada fuera de la carpeta abierta ni sobrescribir algo que ya existe: la caja dice por qué.
+- **Clic derecho en el árbol**: nuevo archivo o carpeta ahí mismo, renombrar (también vale escribir `otra/carpeta/nombre` para moverlo), mandar a la Papelera (pregunta antes y se recupera desde la Papelera de Windows), copiar la ruta entera o la relativa a la carpeta abierta y mostrarlo en el Explorador. Las pestañas de lo renombrado siguen abiertas con su nombre nuevo.
+- **Arrastrar a la ventana**: suelta archivos sobre Forja para abrirlos, o una carpeta para abrirla como proyecto.
 
 - Cada archivo abierto es una pestaña arriba del editor. Un punto en la pestaña indica cambios sin guardar.
 - `Ctrl+S` guarda. `Ctrl+W` cierra la pestaña; si tiene cambios sin guardar, Forja pregunta antes.
+- `Ctrl+Mayús+T` (o Archivo › Reabrir la pestaña cerrada) vuelve a abrir la última pestaña cerrada; pulsándolo más veces, las anteriores.
+- **Guardar automáticamente** (Archivo › Guardar automáticamente, desactivado de serie): guarda cada archivo un segundo después de dejar de escribir.
 - `Ctrl+Tab` y `Ctrl+AvPág` pasan a la pestaña siguiente; `Ctrl+Mayús+Tab` y `Ctrl+RePág`, a la anterior.
 - El botón central del ratón sobre una pestaña la cierra.
 - Al cerrar la ventana, Forja **no pregunta**: guarda aparte una copia de lo que no has guardado y, la próxima vez que la abras sin nada más, vuelve a ponerlo en su pestaña (con el punto de cambios sin guardar). También se copia solo 2 segundos después de dejar de escribir, así que tras un apagón o un cierre de golpe se recupera casi todo. Los archivos siguen sin tocar hasta que guardas.
 - Si un archivo abierto cambia en disco (otro programa, git, el agente) y aquí no lo has tocado, se recarga solo. Si lo has tocado, aparece un aviso arriba del editor con dos opciones: **Recargar del disco** (pierdes lo de aquí) o **Mantener los míos** (al guardar sobrescribes el disco).
+
+## Imágenes
+
+- Los `.png`, `.jpg`, `.gif` (su primer fotograma), `.bmp`, `.ico` y `.webp` se abren en un visor en vez de en el editor: arriba, su tamaño en píxeles y lo que ocupa; los cuadros grises de detrás son lo transparente.
+- **Ajustar** hace que quepa entera; **100 %** la muestra a tamaño real. `Ctrl+rueda` acerca y aleja.
+- Forja no edita imágenes: `Ctrl+S` sobre una no hace nada. Al cerrar la pestaña se libera toda su memoria.
 
 ## Codificaciones y archivos raros
 
@@ -323,6 +333,7 @@ Su `Cargo.toml` lleva `crate-type = ["cdylib"]` en `[lib]`. Se compila con `carg
 | `Ctrl+O` | Abrir archivo |
 | `Ctrl+S` | Guardar |
 | `Ctrl+W` | Cerrar pestaña |
+| `Ctrl+Mayús+T` | Reabrir la pestaña cerrada |
 | `Ctrl+Tab` / `Ctrl+Mayús+Tab` | Pestaña siguiente / anterior |
 | `Ctrl+Z` / `Ctrl+Y` | Deshacer / rehacer |
 | `Ctrl+X` / `Ctrl+C` / `Ctrl+V` | Cortar / copiar / pegar |

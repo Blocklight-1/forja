@@ -52,6 +52,7 @@ impl App {
         if pressed(K::new(M::SHIFT, Key::F6)) { self.cycle_zone(false) }
         if pressed(K::new(M::NONE, Key::F6)) { self.cycle_zone(true) }
         if pressed(K::new(M::ALT, Key::Z)) { self.exec(Cmd::Wrap) }
+        if pressed(K::new(cs, Key::T)) { self.reopen() }
         if pressed(K::new(M::COMMAND, Key::Num1)) { self.zone_req = Some(Zone::Editor) }
         if pressed(K::new(M::COMMAND, Key::Num0)) { (self.side_open, self.zone_req) = (true, Some(Zone::Side)) }
 
