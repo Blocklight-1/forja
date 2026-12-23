@@ -65,6 +65,10 @@ impl App {
             Cmd::References => self.request(Req::References),
             Cmd::Wrap => self.settings.wrap = !self.settings.wrap,
             Cmd::Move(from, to) => self.move_path(&from, &to),
+            Cmd::Web => {
+                let page = self.docs.get(self.active).map(|d| d.path.clone()).filter(|p| web_page(p));
+                self.open_web(page.map_or("about:blank".into(), |p| p.display().to_string()));
+            }
             Cmd::Split => self.split = if self.split.is_some() { None } else { Some(self.active) },
             Cmd::Find(replace) => {
                 let f = self.find.get_or_insert_with(Find::default);
@@ -93,6 +97,7 @@ impl App {
             (ph::ARROW_RIGHT, "Ir a línea", "Ctrl+G", Cmd::Line(usize::MAX, 0)),
             (ph::COLUMNS, "Dividir el editor", "Ctrl+Mayús+D", Cmd::Split),
             (ph::TEXT_ALIGN_LEFT, "Ajuste de línea (activar o quitar)", "Alt+Z", Cmd::Wrap),
+            (ph::GLOBE, "Visor web (el archivo .html activo o una dirección)", "", Cmd::Web),
             (ph::CHAT_CIRCLE_DOTS, "Mostrar/ocultar chat", "Ctrl+L", Cmd::Chat),
             (ph::TERMINAL_WINDOW, "Mostrar/ocultar terminal", "Ctrl+J", Cmd::Terminal),
             (ph::PLUS, "Nueva terminal", "", Cmd::NewTerminal),

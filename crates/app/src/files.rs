@@ -56,6 +56,10 @@ impl App {
                 (self.modal, self.modal_mute) = (Some(Modal::Binary(path, text, disk)), false);
             }
             Ok((text, disk, warn)) => {
+                // Un .svg se ve en el visor web y su código en la pestaña.
+                if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
+                    self.open_web(path.display().to_string());
+                }
                 forja_config::remember(&mut self.settings.recent_files, &path);
                 self.docs.push(Doc::new(path, &text, disk, warn));
                 self.active = self.docs.len() - 1;
@@ -138,6 +142,9 @@ impl App {
                 Ok(()) => {
                     self.toasts.add(format!("Guardado {}", d.name()));
                     self.versions = None;
+                    if let Some(w) = &self.web {
+                        w.reload();
+                    }
                 }
                 Err(e) => self.toasts.error(&format!("No se pudo guardar {}: {e}", d.path.display())),
             }
@@ -188,6 +195,9 @@ impl App {
                     self.settings.autosave = false; // que no lo reintente en cada frame
                 } else {
                     self.versions = None;
+                    if let Some(w) = &self.web {
+                        w.reload();
+                    }
                 }
             }
             if !d.dirty {
@@ -324,6 +334,14 @@ impl App {
         }
     }
 
+    /// Abre una dirección o archivo en el visor web (lo crea si no estaba).
+    pub(crate) fn open_web(&mut self, url: String) {
+        match &mut self.web {
+            Some(w) => w.go(&url),
+            None => self.web_req = Some(url),
+        }
+    }
+
     /// Ctrl+Mayús+T: vuelve a abrir la última pestaña cerrada.
     pub(crate) fn reopen(&mut self) {
         while let Some(p) = self.closed.pop() {
@@ -411,6 +429,9 @@ impl App {
                     if item(ui, ph::COPY_SIMPLE, "Copiar la ruta relativa", "") {
                         ui.ctx().copy_text(rel.display().to_string());
                     }
+                }
+                if web_page(&path) && item(ui, ph::GLOBE, "Abrir en el visor web", "") {
+                    self.open_web(path.display().to_string());
                 }
                 if item(ui, ph::FOLDER_OPEN, "Mostrar en el Explorador", "") {
                     let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
@@ -541,6 +562,11 @@ impl App {
             d.mtime = now;
         }
     }
+}
+
+/// Se puede ver en el visor web: .html, .htm y .svg.
+pub(crate) fn web_page(p: &Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["html", "htm", "svg"].iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
 /// Papelera de Windows: la misma que usa el Explorador, así que se puede recuperar desde allí.

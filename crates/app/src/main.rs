@@ -23,6 +23,7 @@ mod seti;
 mod settings;
 mod terminal;
 mod view;
+mod web;
 mod window;
 
 use eframe::egui;
@@ -159,6 +160,9 @@ struct App {
     new_in: PathBuf,
     outline: Outline,
     /// Commits del archivo activo (Historial), y de qué archivo son.
+    /// Visor web abierto y lo que se ha pedido abrir en él (se crea en `ui`, que tiene la ventana).
+    web: Option<web::Web>,
+    web_req: Option<String>,
     /// Pestañas cerradas, la última al final (Ctrl+Mayús+T).
     closed: Vec<PathBuf>,
     history: Option<(PathBuf, Result<Vec<git::Commit>, String>)>,
@@ -326,6 +330,7 @@ enum Cmd {
     Split,
     Wrap,
     Move(PathBuf, PathBuf),
+    Web,
     Rename(String),
     References,
     Back(bool),
@@ -603,6 +608,7 @@ impl eframe::App for App {
                     if item(ui, ph::TERMINAL_WINDOW, "Mostrar/ocultar terminal", "Ctrl+J") { self.exec(Cmd::Terminal) }
                     if item(ui, ph::WARNING, "Mostrar/ocultar problemas", "") { self.problems = !self.problems }
                     if item(ui, ph::COLUMNS, "Dividir el editor", "Ctrl+Mayús+D") { self.exec(Cmd::Split) }
+                    if item(ui, ph::GLOBE, "Visor web", "") { self.exec(Cmd::Web) }
                     if item(ui, ph::TEXT_ALIGN_LEFT, if self.settings.wrap { "Quitar el ajuste de línea" } else { "Ajustar las líneas largas" }, "Alt+Z") { self.exec(Cmd::Wrap) }
                     ui.separator();
                     if item(ui, ph::PALETTE, "Apariencia", "Ctrl+,") { self.exec(Cmd::Look) }
@@ -888,6 +894,24 @@ impl eframe::App for App {
         let mut chat_open = self.chat.open;
         let chat_rect = chat_side.resizable(true).default_size(380.0).frame(panel_frame).show_collapsible(ui, &mut chat_open, |ui| self.chat_panel(ui)).map(|r| r.response.rect);
         if !chat_open { self.chat.open = false }
+
+        if let Some(url) = self.web_req.take() {
+            match web::Web::new(frame, &url) {
+                Ok(w) => self.web = Some(w),
+                Err(e) => self.toasts.error(e),
+            }
+        }
+        if self.web.is_some() {
+            // Lo que caería debajo de la página (es una ventana nativa encima de egui) la oculta mientras se ve.
+            let covered = ctx.any_popup_open() || self.palette.is_some() || self.modal.is_some() || self.git.diff.is_some() || self.ext_ask.is_some();
+            let mut open = true;
+            egui::Panel::right("visor-web").resizable(true).default_size(ui.available_width() * 0.45).frame(panel_frame).show(ui, |ui| {
+                open = self.web.as_mut().unwrap().ui(ui, covered);
+            });
+            if !open {
+                self.web = None;
+            }
+        }
 
         let mut term_open = self.term_open;
         let term = egui::Panel::bottom("terminal").resizable(true).default_size(220.0).frame(panel_frame).show_collapsible(ui, &mut term_open, |ui| {

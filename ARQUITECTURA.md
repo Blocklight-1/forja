@@ -157,6 +157,8 @@ Recuperar lo no guardado e historial local (decidido en entrevista el 21-12-2026
 
 Visor de imágenes (decidido en entrevista el 21-12-2026): con el crate `image` (ya iba dentro por eframe; se activan png, jpeg, gif, bmp, ico y webp: el exe pasa de 25,1 a 26,3 MB). Los `.svg`, en el visor web.
 
+Visor web hecho (hito 13, 5c): `wry` 0.58 sin funciones por defecto (+0,3 MB de exe). Medido con una página sencilla con JavaScript: 6 procesos y 107 MB mientras está abierto; al cerrarlo, 0 procesos y Forja vuelve a su RAM. Se oculta con menús, paleta, diálogos y ventanas de egui. Los avisos de abajo a la derecha quedan detrás de él mientras está abierto (pendiente si molesta).
+
 Fallos conocidos del hito 12, por arreglar (encontrados al repasar el 21-12-2026):
 - `assets/licencias.txt` es del 19-12-2026 y no incluye `wasmi` ni sus dependencias, que ya van dentro del exe. Hay que regenerarlo antes de repartir Forja a nadie.
 - `write_file` de las extensiones no mira el modo restringido: una extensión con permiso de disco escribe en una carpeta en la que aún no se confía.

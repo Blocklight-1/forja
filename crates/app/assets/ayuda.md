@@ -47,6 +47,14 @@ Esta guía está en la columna de la derecha; a la izquierda tienes el índice. 
 - **Ajustar** hace que quepa entera; **100 %** la muestra a tamaño real. `Ctrl+rueda` acerca y aleja.
 - Forja no edita imágenes: `Ctrl+S` sobre una no hace nada. Al cerrar la pestaña se libera toda su memoria.
 
+## Visor web
+
+- Ver › Visor web (o la paleta) abre un panel a la derecha con una página de verdad (WebView2, el motor de Edge que trae Windows): el `.html` activo, o lo que escribas en su caja de dirección (`localhost:3000`, una dirección de internet o la ruta de un archivo).
+- Con un `.html` o `.svg` en el árbol, clic derecho › Abrir en el visor web. Los `.svg` se abren a la vez en el visor (para verlos) y en una pestaña (para editarlos).
+- Se **recarga solo al guardar**; el botón de flechas recarga a mano. Los botones de pantalla, tableta y móvil cambian el ancho de la página (todo el panel, 768 y 375 píxeles).
+- Mientras hay un menú, la paleta u otra ventana abierta, la página se oculta un momento: es una ventana aparte y si no los taparía.
+- Cerrado no gasta nada; abierto, lo que gaste la página (unos 100 MB con una sencilla). Se ve en el panel de consumo. Sus datos (galletas, caché) van en `%APPDATA%\forja\visor-web`.
+
 ## Codificaciones y archivos raros
 
 - Forja detecta y conserva la codificación: UTF-8 (con o sin BOM), UTF-16 y Windows-1252. Los saltos de línea de Windows (CRLF) también se conservan al guardar.
