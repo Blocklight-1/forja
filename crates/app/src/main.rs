@@ -28,6 +28,7 @@ mod seti;
 mod settings;
 mod term_view;
 mod terminal;
+mod usage;
 mod view;
 mod web;
 mod window;
@@ -196,6 +197,8 @@ struct App {
     conflicts: (PathBuf, u64, Vec<(usize, usize, usize)>),
     marks_job: Option<job::Job<(PathBuf, u64, Option<String>, Vec<(usize, usize, git::Mark)>)>>,
     blame_job: Option<job::Job<(PathBuf, Option<std::time::SystemTime>, git::Blame)>>,
+    /// Panel de consumo (Ver › Consumo).
+    usage: usage::Usage,
     /// Prueba de uso largo en marcha (`--prueba-larga`).
     soak: Option<soak::Soak>,
     /// Pestañas cerradas, la última al final (Ctrl+Mayús+T).
@@ -382,6 +385,7 @@ enum Cmd {
     Symbol(PathBuf, u32, u32),
     Web,
     Blame,
+    Usage,
     Rename(String),
     References,
     Back(bool),
@@ -586,6 +590,7 @@ impl eframe::App for App {
         self.ext_results();
         self.palette_ui(ctx);
         self.diff_window(ctx);
+        self.usage_ui(ctx);
 
         let look = self.settings.look.clone();
         let bars = look::rgb(look::colors(&look, ui.visuals().dark_mode).bars);
@@ -666,6 +671,7 @@ impl eframe::App for App {
                     if item(ui, ph::WARNING, "Mostrar/ocultar problemas", "") { self.problems = !self.problems }
                     if item(ui, ph::COLUMNS, "Dividir el editor", "Ctrl+Mayús+D") { self.exec(Cmd::Split) }
                     if item(ui, ph::GLOBE, "Visor web", "") { self.exec(Cmd::Web) }
+                    if item(ui, ph::GAUGE, "Consumo (memoria de cada parte)", "") { self.usage.open = true }
                     let blame = if self.settings.blame { "Autor de cada línea (git blame): sí" } else { "Autor de cada línea (git blame): no" };
                     if item(ui, ph::USER, blame, "") { self.exec(Cmd::Blame) }
                     if item(ui, ph::TEXT_ALIGN_LEFT, if self.settings.wrap { "Quitar el ajuste de línea" } else { "Ajustar las líneas largas" }, "Alt+Z") { self.exec(Cmd::Wrap) }
@@ -975,7 +981,7 @@ impl eframe::App for App {
         }
         if self.web.is_some() {
             // Lo que caería debajo de la página (es una ventana nativa encima de egui) la oculta mientras se ve.
-            let covered = ctx.any_popup_open() || self.palette.is_some() || self.modal.is_some() || self.git.diff.is_some() || self.ext_ask.is_some();
+            let covered = ctx.any_popup_open() || self.usage.open || self.palette.is_some() || self.modal.is_some() || self.git.diff.is_some() || self.ext_ask.is_some();
             let mut open = true;
             egui::Panel::right("visor-web").resizable(true).default_size(ui.available_width() * 0.45).frame(panel_frame).show(ui, |ui| {
                 open = self.web.as_mut().unwrap().ui(ui, covered);

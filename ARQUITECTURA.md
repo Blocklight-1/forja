@@ -167,6 +167,8 @@ Terminal de verdad (decidido en entrevista el 25-12-2026): `portable-pty` (ConPT
 
 Prueba de uso largo (hito 13, 9b): `.\prueba-larga.ps1` lanza `forja --prueba-larga 50`, que repite 50 s un ciclo (abrir 5 archivos de texto, una imagen y un PDF, escribir y deshacer, una terminal, cerrarlo todo) y mide la RAM cada 2 s; falla si el mínimo de 38–50 s supera en más de 3 MB al de 14–24 s. Primera medición (25-12-2026): 45,1 → 45,4 MB. En otra vuelta subió despacio de 46,0 a 49,3 MB y bajó a 46 al cerrar: pendiente mirarlo con una ejecución más larga. Arreglado por el camino: la lista de pestañas cerradas (Ctrl+Mayús+T) crecía sin fin; ahora guarda las 20 últimas.
 
+Panel de consumo (hito 13, bloque 10; decidido en entrevista el 25-12-2026): código propio, sin crates: en Windows la lista de procesos (Toolhelp) y la memoria privada de cada uno (GetProcessMemoryInfo); en Linux, /proc (escrito, sin probar). Cada fila suma el proceso y sus hijos. Mide una vez por segundo y solo con la ventana abierta. Medido: Forja 38,5 MB, servidor de Dart 125 MB, terminal de PowerShell 56 MB, motor de PDF 4 MB, visor web 99 MB.
+
 Fallos conocidos del hito 12, por arreglar (encontrados al repasar el 21-12-2026):
 - `assets/licencias.txt` es del 19-12-2026 y no incluye `wasmi` ni sus dependencias, que ya van dentro del exe. Hay que regenerarlo antes de repartir Forja a nadie.
 - `write_file` de las extensiones no mira el modo restringido: una extensión con permiso de disco escribe en una carpeta en la que aún no se confía.

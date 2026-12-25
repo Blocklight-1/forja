@@ -66,6 +66,7 @@ impl App {
             Cmd::Help(section) => self.help(section),
             Cmd::References => self.request(Req::References),
             Cmd::Wrap => self.settings.wrap = !self.settings.wrap,
+            Cmd::Usage => self.usage.open = true,
             Cmd::Blame => {
                 self.settings.blame = !self.settings.blame;
                 for d in &mut self.docs {
@@ -117,6 +118,7 @@ impl App {
             (ph::COLUMNS, "Dividir el editor", "Ctrl+Mayús+D", Cmd::Split),
             (ph::TEXT_ALIGN_LEFT, "Ajuste de línea (activar o quitar)", "Alt+Z", Cmd::Wrap),
             (ph::GLOBE, "Visor web (el archivo .html activo o una dirección)", "", Cmd::Web),
+            (ph::GAUGE, "Consumo: memoria de Forja, servidores, terminales y visores", "", Cmd::Usage),
             (ph::USER, "Git: autor de cada línea (blame), activar o quitar", "", Cmd::Blame),
             (ph::CHAT_CIRCLE_DOTS, "Mostrar/ocultar chat", "Ctrl+L", Cmd::Chat),
             (ph::TERMINAL_WINDOW, "Mostrar/ocultar terminal", "Ctrl+J", Cmd::Terminal),

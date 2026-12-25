@@ -407,6 +407,11 @@ Su `Cargo.toml` lleva `crate-type = ["cdylib"]` en `[lib]`. Se compila con `carg
 | `Ctrl+1` / `Ctrl+0` | Editor / lateral |
 | `Alt` | Barra de menús |
 
+## Consumo
+
+- Ver › Consumo (o la paleta) abre una ventanita con la memoria de cada parte: Forja, cada servidor de lenguaje, cada terminal (con lo que haya lanzado), el visor web y cada PDF abierto, y el total. Se actualiza cada segundo mientras está abierta; cerrada no gasta nada.
+- **Parar** cierra esa parte y devuelve su memoria: el servidor de lenguaje se queda parado hasta que pulses **Volver a arrancar**; la terminal termina su proceso; el visor web y el PDF se cierran.
+
 ## Dónde guarda Forja sus cosas
 
 - **Ajustes**: `%APPDATA%\forja\ajustes.json` (apariencia, diseños propios, proveedores, posición de la ventana, avisos silenciados, recientes y la sesión). Si el archivo se estropea, Forja arranca con los ajustes de fábrica y no lo sobrescribe hasta que guardes algo.

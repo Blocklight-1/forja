@@ -105,6 +105,11 @@ impl PdfView {
         }
     }
 
+    /// Número de proceso del motor, para el panel de consumo.
+    pub(crate) fn pid(&self) -> Option<u32> {
+        self.child.lock().unwrap().as_ref().map(Child::id)
+    }
+
     fn ask(&self, line: String) {
         if let Some(inp) = self.inp.lock().unwrap().as_mut() {
             let _ = writeln!(inp, "{line}");

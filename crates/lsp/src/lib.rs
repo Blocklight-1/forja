@@ -845,6 +845,31 @@ impl Lsp {
     }
 
     /// Texto para la barra de estado: qué servidor atiende a este archivo y cómo está.
+    /// Servidores en marcha: (orden, proyecto, número de proceso), para el panel de consumo.
+    pub fn running(&self) -> Vec<(String, PathBuf, u32)> {
+        let mut v: Vec<_> = self.servers.iter().filter_map(|((cmd, root), s)| Some((cmd.clone(), root.clone(), s.as_ref().ok()?.child.id()))).collect();
+        v.sort();
+        v
+    }
+
+    /// Para un servidor (desde el panel de consumo). No vuelve a arrancar solo: se apunta como fallo hasta que se
+    /// pide otra vez con `restart`.
+    pub fn stop(&mut self, cmd: &str, root: &Path) {
+        if let Some(s) = self.servers.get_mut(&(cmd.to_owned(), root.to_path_buf())) {
+            *s = Err("parado desde el panel de consumo".into()); // al soltar el Server se mata su proceso
+        }
+    }
+
+    /// Los servidores parados a mano: (orden, proyecto).
+    pub fn stopped(&self) -> Vec<(String, PathBuf)> {
+        self.servers.iter().filter(|(_, s)| s.as_ref().err().is_some_and(|e| e.starts_with("parado desde"))).map(|(k, _)| k.clone()).collect()
+    }
+
+    /// Deja que un servidor parado vuelva a arrancar la próxima vez que haga falta.
+    pub fn restart(&mut self, cmd: &str, root: &Path) {
+        self.servers.remove(&(cmd.to_owned(), root.to_path_buf()));
+    }
+
     /// Errores y avisos de todos los archivos que han mandado los servidores en marcha (no solo los abiertos).
     pub fn all_diagnostics(&self) -> Vec<(PathBuf, Vec<Diagnostic>)> {
         let mut out: Vec<_> = self.servers.values().flatten().flat_map(|s| s.diagnostics.iter()).filter(|(_, d)| !d.is_empty()).map(|(p, d)| (p.clone(), d.clone())).collect();
