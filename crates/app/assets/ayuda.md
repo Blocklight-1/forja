@@ -47,6 +47,14 @@ Esta guía está en la columna de la derecha; a la izquierda tienes el índice. 
 - **Ajustar** hace que quepa entera; **100 %** la muestra a tamaño real. `Ctrl+rueda` acerca y aleja.
 - Forja no edita imágenes: `Ctrl+S` sobre una no hace nada. Al cerrar la pestaña se libera toda su memoria.
 
+## PDF
+
+- Los `.pdf` se abren en un visor: las páginas seguidas, de arriba abajo. Arriba, la página en la que estás, el zoom (lupas, `Ctrl+rueda`; el porcentaje vuelve al ancho del panel) y una caja para **buscar**: se marcan todas las apariciones e Intro o las flechas van de una a otra.
+- **Seleccionar y copiar**: arrastra sobre el texto de una página y `Ctrl+C`.
+- **Índice**: el botón de la lista (si el PDF tiene índice) lo muestra a la izquierda; un clic lleva a esa parte.
+- **Enlaces**: un clic en un enlace lleva a su página o abre la dirección en el navegador.
+- Lo dibuja PDFium (el motor de PDF de Chrome) en un proceso aparte que solo existe mientras hay un PDF abierto: al cerrar la pestaña se devuelve toda la memoria, y un PDF roto no puede cerrar Forja. Solo se guardan las páginas que se ven. Los PDF con contraseña aún no se abren.
+
 ## Visor web
 
 - Ver › Visor web (o la paleta) abre un panel a la derecha con una página de verdad (WebView2, el motor de Edge que trae Windows): el `.html` activo, o lo que escribas en su caja de dirección (`localhost:3000`, una dirección de internet o la ruta de un archivo).

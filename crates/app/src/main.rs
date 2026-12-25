@@ -17,6 +17,8 @@ mod lang;
 mod look;
 mod palette;
 mod parts;
+mod pdf;
+mod pdf_view;
 mod search;
 mod search_panel;
 mod seti;
@@ -47,6 +49,11 @@ use std::{
 };
 
 fn main() -> eframe::Result {
+    // Motor de PDF: el mismo exe, lanzado por Forja como proceso aparte (ver pdf.rs).
+    let args: Vec<_> = std::env::args_os().collect();
+    if args.len() == 4 && args[1] == "--motor-pdf" {
+        std::process::exit(pdf::worker(Path::new(&args[2]), Path::new(&args[3])));
+    }
     #[cfg(windows)]
     kill_children_on_exit();
     let icon = egui::IconData { rgba: include_bytes!("../assets/forja-64.rgba").to_vec(), width: 64, height: 64 };
@@ -1020,6 +1027,8 @@ impl eframe::App for App {
             let marks = marks.to_vec();
             if let Some(d) = self.docs.get_mut(self.active).filter(|d| d.help) {
                 help_view(ui, d, &mut self.md);
+            } else if let Some(d) = self.docs.get_mut(self.active).filter(|d| d.pdf.is_some()) {
+                d.pdf.as_mut().unwrap().ui(ui);
             } else if let Some(d) = self.docs.get_mut(self.active).filter(|d| d.image.is_some()) {
                 let name = d.path.display().to_string();
                 d.image.as_mut().unwrap().ui(ui, &name);

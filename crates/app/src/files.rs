@@ -43,9 +43,13 @@ impl App {
             self.active = i;
             return;
         }
-        if image_view::is_image(&path) {
+        if image_view::is_image(&path) || pdf_view::is_pdf(&path) {
             let mut d = Doc::new(path.clone(), "", Disk::default(), None);
-            d.image = Some(image_view::ImageView::open(&path, self.lsp.wake.clone()));
+            if pdf_view::is_pdf(&path) {
+                d.pdf = Some(pdf_view::PdfView::open(&path, self.lsp.wake.clone()));
+            } else {
+                d.image = Some(image_view::ImageView::open(&path, self.lsp.wake.clone()));
+            }
             forja_config::remember(&mut self.settings.recent_files, &path);
             self.docs.push(d);
             self.active = self.docs.len() - 1;

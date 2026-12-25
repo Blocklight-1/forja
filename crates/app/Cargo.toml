@@ -18,12 +18,15 @@ ignore = "0.4.35"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp", "ico", "webp"] }
 # Ya van dentro por eframe: el logo de la bienvenida y descomprimir la ayuda (F1) guardada en el exe.
 miniz_oxide = "0.8"
+pdfium-render = "0.9.8"
 png = "0.18"
 raw-window-handle = "0.6"
 regex = "1.13.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "native-tls"] }
 rfd = "0.18.0"
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11.3"
 # Extensiones con código: WebAssembly aislado; «validate» comprueba cada .wasm antes de ejecutarlo y «portable-dispatch» ejecuta en bucle (sin depender de llamadas en cola, que pueden desbordar la pila).
 wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "portable-dispatch"] }
 wry = { version = "0.58.2", default-features = false }

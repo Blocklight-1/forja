@@ -159,6 +159,10 @@ Visor de imágenes (decidido en entrevista el 21-12-2026): con el crate `image` 
 
 Visor web hecho (hito 13, 5c): `wry` 0.58 sin funciones por defecto (+0,3 MB de exe). Medido con una página sencilla con JavaScript: 6 procesos y 107 MB mientras está abierto; al cerrarlo, 0 procesos y Forja vuelve a su RAM. Se oculta con menús, paleta, diálogos y ventanas de egui. Los avisos de abajo a la derecha quedan detrás de él mientras está abierto (pendiente si molesta).
 
+Visor de PDF hecho (hito 13, 5d; decidido en entrevista el 25-12-2026): PDFium 162.0.8230 de bblanchon/pdfium-binaries, comprimido con zlib **dentro del exe** (3,9 MB; se saca a `%LOCALAPPDATA%\forja` al abrir el primer PDF y se comprueba su SHA-256 cada vez). Corre en un **proceso aparte** (`forja --motor-pdf`), porque pdfium-render no descarga PDFium hasta salir: así se devuelve todo al cerrar y un PDF que lo haga fallar no tumba Forja. Exe de 26,6 a 31,7 MB. Medido con un PDF pequeño: motor de 3,9 MB, Forja +1,3 MB con las páginas visibles; al cerrar, 0 procesos. Sus licencias (PDFium y componentes) van en licencias.txt, antes de los crates. Falta: contraseñas, la versión de Linux (libpdfium.so de la misma página) y seleccionar entre páginas.
+
+Linux (pedido el 25-12-2026): Forja debe depender lo menos posible de Windows. Lo de Windows va tras `#[cfg(windows)]` con alternativa (Papelera: `gio trash`; mostrar en carpeta: `xdg-open`; fecha de versiones en UTC). El visor web (wry) y el de imágenes ya son multiplataforma.
+
 Fallos conocidos del hito 12, por arreglar (encontrados al repasar el 21-12-2026):
 - `assets/licencias.txt` es del 19-12-2026 y no incluye `wasmi` ni sus dependencias, que ya van dentro del exe. Hay que regenerarlo antes de repartir Forja a nadie.
 - `write_file` de las extensiones no mira el modo restringido: una extensión con permiso de disco escribe en una carpeta en la que aún no se confía.

@@ -41,6 +41,8 @@ pub(crate) struct Doc {
     pub(crate) wrapped: Option<(u64, usize, Vec<(usize, usize)>, Vec<usize>)>,
     /// Es una imagen: se ve en el visor, no en el editor, y nunca se guarda.
     pub(crate) image: Option<crate::image_view::ImageView>,
+    /// Es un PDF: se ve en su visor (con el motor en otro proceso) y nunca se guarda.
+    pub(crate) pdf: Option<crate::pdf_view::PdfView>,
 }
 
 pub(crate) fn mtime(path: &Path) -> Option<std::time::SystemTime> {
@@ -147,7 +149,7 @@ impl Doc {
     pub(crate) fn new(path: PathBuf, text: &str, disk: Disk, readonly: Option<Warn>) -> Doc {
         let mtime = mtime(&path);
         let text = Buffer::new(text);
-        Doc { path, text, readonly, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal: None, preview_text: None, changed: false, mtime, conflict: false, help: false, backup: None, seen: (0, 0.0), depths: vec![0], unit: 0, wrapped: None, image: None }
+        Doc { path, text, readonly, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal: None, preview_text: None, changed: false, mtime, conflict: false, help: false, backup: None, seen: (0, 0.0), depths: vec![0], unit: 0, wrapped: None, image: None, pdf: None }
     }
 
     /// Cursor principal de la vista de la izquierda.
@@ -171,8 +173,8 @@ impl Doc {
     }
 
     pub(crate) fn save(&mut self) -> io::Result<()> {
-        if self.image.is_some() {
-            return Err(io::Error::other("es una imagen; Forja no las edita"));
+        if self.image.is_some() || self.pdf.is_some() {
+            return Err(io::Error::other("Forja no edita imágenes ni PDF"));
         }
         if self.readonly.is_some() {
             return Err(io::Error::other("está en solo lectura; pulsa «Editar igualmente» arriba del editor si quieres guardarlo"));
