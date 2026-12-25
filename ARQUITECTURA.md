@@ -186,7 +186,23 @@ Pendiente tras el hito 13:
 - Linux: lo de Windows va tras `#[cfg(windows)]` con alternativa, pero nada se ha compilado ni probado en Linux.
 - La carpeta `..\forja-base` es un worktree de git en el commit de antes del hito, para medir la RAM uno junto al otro: se puede quitar con `git worktree remove ../forja-base`.
 
-Para el hito 14 (decidido): visor hexadecimal para binarios, CSV como tabla, peticiones HTTP desde un archivo `.http`, seguir un registro en vivo, mensaje de commit escrito por el chat, lista de TODO y FIXME, y una sesión por proyecto.
+## Plan del hito 14 (decidido en entrevista el 25-12-2026, sin empezar)
+
+El prompt para hacerlo está en `PROMPT_HITO_14.md`. Orden, de lo más usado a diario a lo menos:
+
+1. **↑↓ por filas y atajos del editor**: con el ajuste de línea, ↑↓ van fila a fila. Los atajos del propio editor (Ctrl+D, Ctrl+/, Alt+↑↓…) pasan a Ajustes › Atajos como los demás.
+2. **Una sesión por proyecto**: cada carpeta recuerda sus pestañas, la activa y dónde estaba el cursor. Al abrir Forja sin nada, de serie la **bienvenida**; en Ajustes › General se puede cambiar a «la última carpeta».
+3. **Lista de TODO y FIXME**: un icono más en la barra lateral («Pendientes»), agrupada por archivo; un clic lleva a la línea. Busca TODO, FIXME, HACK y XXX, y en Ajustes se añaden más. En otro hilo, como Buscar.
+4. **Mensaje de commit escrito por la IA**: botón «Escribir el mensaje» en el panel Git; manda las diferencias de los archivos marcados al **modelo del chat** y rellena la caja (se revisa antes del commit). Lo enorme se recorta y se avisa. Sale código hacia el proveedor de IA, como en el chat.
+5. **CSV como tabla**: ver y **editar celdas** (doble clic), cabecera fija, ordenar al verla; un botón cambia entre tabla y texto.
+6. **Seguir un registro en vivo**: botón «Seguir» encima del editor en cualquier archivo, activado de serie en los `.log`; mientras sigue, solo lectura y baja al final. Lee solo lo nuevo (un log de 1 GB no llena la memoria).
+7. **Peticiones `.http`**: «▶ Enviar» encima de cada petición (separadas con `###`); la respuesta (estado, tiempo, cabeceras y cuerpo, el JSON formateado y coloreado) en un panel a la derecha.
+8. **PDF**: abrir los que tienen contraseña (se pide al abrirlos; los demás, igual que hoy; la contraseña no se guarda), **ponerla y quitarla** creando una copia nueva al lado («nombre (protegido).pdf»; el original no se toca) y seleccionar texto entre páginas.
+9. **Ratón en la terminal**: los programas a pantalla completa (htop, vim, mc…) reciben clics y rueda.
+10. **Visor hexadecimal** para binarios (en vez del aviso «es binario»): posición, bytes y texto; ir a una posición y buscar; abre archivos enormes sin cargarlos enteros. Se puede **editar**, con un aviso claro y cuidado de que es arriesgado; antes de guardar el primer cambio, Forja guarda el original en su carpeta de copias y dice dónde. Esa copia se puede desactivar en Ajustes, con otro aviso muy claro al desactivarla.
+11. **Cuenta de GitHub**: iniciar sesión pegando un **token personal** (Forja explica dónde crearlo; se guarda en el Administrador de credenciales), «Publicar en GitHub» (crea el repositorio, añade el remoto y hace push) y clonar uno de tus repositorios de una lista. El flujo con código (github.com/login/device), más adelante.
+
+Linux: sigue «en cuenta», sin compilarlo allí.
 
 Propuesto y no aceptado: bloquear los servidores de lenguaje en modo restringido. Siguen funcionando, aunque algunos ejecutan código del proyecto al abrirlo.
 
