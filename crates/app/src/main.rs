@@ -23,6 +23,7 @@ mod pdf;
 mod pdf_view;
 mod search;
 mod search_panel;
+mod soak;
 mod seti;
 mod settings;
 mod term_view;
@@ -74,7 +75,10 @@ fn main() -> eframe::Result {
             let ctx = cc.egui_ctx.clone();
             app.lsp.wake = Arc::new(move || ctx.request_repaint());
             // Con un archivo o carpeta en la orden, solo eso; si no, la carpeta y las pestañas de la última vez.
-            if let Some(arg) = std::env::args_os().nth(1).map(PathBuf::from) {
+            // `--prueba-larga <segundos>`: la sesión de siempre y el ciclo de uso de soak.rs.
+            let soak = std::env::args().nth(1).filter(|a| a == "--prueba-larga").and_then(|_| std::env::args().nth(2)?.parse::<f64>().ok());
+            app.soak = soak.map(soak::Soak::new);
+            if let Some(arg) = std::env::args_os().nth(1).map(PathBuf::from).filter(|_| soak.is_none()) {
                 if arg.is_dir() { app.set_root(arg) } else { app.open(arg) }
             } else {
                 let s = std::mem::take(&mut app.settings.session);
@@ -192,6 +196,8 @@ struct App {
     conflicts: (PathBuf, u64, Vec<(usize, usize, usize)>),
     marks_job: Option<job::Job<(PathBuf, u64, Option<String>, Vec<(usize, usize, git::Mark)>)>>,
     blame_job: Option<job::Job<(PathBuf, Option<std::time::SystemTime>, git::Blame)>>,
+    /// Prueba de uso largo en marcha (`--prueba-larga`).
+    soak: Option<soak::Soak>,
     /// Pestañas cerradas, la última al final (Ctrl+Mayús+T).
     closed: Vec<PathBuf>,
     history: Option<(PathBuf, Result<Vec<git::Commit>, String>)>,
@@ -529,6 +535,7 @@ impl eframe::App for App {
         if ctx.input(|i| i.viewport().close_requested()) && !self.hot_exit() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
+        self.soak(ctx);
         self.backups(ctx);
         self.git_poll();
         // Archivos o carpetas soltados en la ventana: una carpeta pasa a ser la abierta; los archivos, pestañas.

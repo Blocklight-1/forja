@@ -284,6 +284,9 @@ impl App {
             let d = self.docs.remove(i);
             if !d.help {
                 self.closed.push(d.path.clone());
+                if self.closed.len() > 20 {
+                    self.closed.remove(0); // solo las últimas: si no, crece sin fin
+                }
             }
             if d.backup.is_some() {
                 backup::drop_unsaved(&backup::root(), &d.path); // cerrada sin guardar: lo descartado no vuelve

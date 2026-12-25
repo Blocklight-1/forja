@@ -165,6 +165,8 @@ Linux (pedido el 25-12-2026): Forja debe depender lo menos posible de Windows. L
 
 Terminal de verdad (decidido en entrevista el 25-12-2026): `portable-pty` (ConPTY en Windows, pty en Linux) y `vt100`; las tareas (flutter run, cargo…) también van por él. Historia: 1000 líneas con color (cada celda de vt100 ocupa 32 bytes: unos 4 MB por terminal si se llena; con 10 000 serían 38 MB). Exe de 31,7 a 32,9 MB (+1,2 MB, más de lo estimado: portable-pty trae varias dependencias). ConPTY pregunta la posición del cursor al arrancar (`ESC[6n`) y no sigue hasta que se le contesta. Falta: ratón dentro de los programas y, en Linux, matar los hijos de cada proceso.
 
+Prueba de uso largo (hito 13, 9b): `.\prueba-larga.ps1` lanza `forja --prueba-larga 50`, que repite 50 s un ciclo (abrir 5 archivos de texto, una imagen y un PDF, escribir y deshacer, una terminal, cerrarlo todo) y mide la RAM cada 2 s; falla si el mínimo de 38–50 s supera en más de 3 MB al de 14–24 s. Primera medición (25-12-2026): 45,1 → 45,4 MB. En otra vuelta subió despacio de 46,0 a 49,3 MB y bajó a 46 al cerrar: pendiente mirarlo con una ejecución más larga. Arreglado por el camino: la lista de pestañas cerradas (Ctrl+Mayús+T) crecía sin fin; ahora guarda las 20 últimas.
+
 Fallos conocidos del hito 12, por arreglar (encontrados al repasar el 21-12-2026):
 - `assets/licencias.txt` es del 19-12-2026 y no incluye `wasmi` ni sus dependencias, que ya van dentro del exe. Hay que regenerarlo antes de repartir Forja a nadie.
 - `write_file` de las extensiones no mira el modo restringido: una extensión con permiso de disco escribe en una carpeta en la que aún no se confía.
