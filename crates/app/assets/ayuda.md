@@ -63,6 +63,12 @@ Esta guía está en la columna de la derecha; a la izquierda tienes el índice. 
 - Un clic en la cabecera **ordena la vista** por esa columna (números como números); otro, al revés; un tercero, como en el archivo. El archivo no cambia de orden.
 - **Ver como texto** / **Ver como tabla** cambia entre los dos modos. Límite: una fila por línea (una celda con saltos de línea dentro se ve partida).
 
+## Seguir un registro
+
+- El botón **Seguir**, encima del editor, va leyendo lo que se añade al final del archivo (cada medio segundo) y baja hasta ahí. Mientras sigue, el archivo está en solo lectura; otro clic lo para.
+- Los `.log` se abren ya siguiéndose. Solo se lee lo nuevo, nunca el archivo entero otra vez; si se vacía o rota, se vuelve a leer desde el principio.
+- Un `.log` de más de 16 MB se abre solo con su final (los últimos 16 MB), en solo lectura y sin poder guardarlo, para no llenar la memoria.
+
 ## Visor web
 
 - Ver › Visor web (o la paleta) abre un panel a la derecha con una página de verdad (WebView2, el motor de Edge que trae Windows): el `.html` activo, o lo que escribas en su caja de dirección (`localhost:3000`, una dirección de internet o la ruta de un archivo).

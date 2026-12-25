@@ -53,6 +53,59 @@ pub(crate) struct Doc {
     pub(crate) git_marks: (u64, Vec<(usize, usize, crate::git::Mark)>),
     /// Autor de cada línea (git blame) del archivo en disco con esta fecha; solo con Ver › Autor de cada línea.
     pub(crate) blame: Option<(Option<std::time::SystemTime>, crate::git::Blame)>,
+    /// Seguir un registro (botón «Seguir»; de serie en los .log).
+    pub(crate) follow: Option<Follow>,
+}
+
+/// Seguir un registro: cada medio segundo se lee lo que se ha añadido al final del archivo, y nada más.
+pub(crate) struct Follow {
+    pub(crate) on: bool,
+    /// Bytes del archivo ya leídos.
+    pub(crate) len: u64,
+    /// Archivo enorme del que solo se cargó el final: no se puede editar ni guardar.
+    pub(crate) partial: bool,
+}
+
+/// Lo que se carga de un .log enorme: su final.
+pub(crate) const TAIL: u64 = 16 << 20;
+
+pub(crate) fn is_log(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("log"))
+}
+
+pub(crate) fn file_len(p: &Path) -> u64 {
+    fs::metadata(p).map_or(0, |m| m.len())
+}
+
+/// Los últimos `max` bytes de un archivo, desde la primera línea entera; y cuántos bytes tiene.
+pub(crate) fn read_tail(p: &Path, max: u64) -> io::Result<(String, u64)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::File::open(p)?;
+    let len = f.metadata()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(max)))?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf)?;
+    let start = if len > max { buf.iter().position(|&b| b == b'\n').map_or(0, |i| i + 1) } else { 0 };
+    Ok((String::from_utf8_lossy(&buf[start..]).into_owned(), len))
+}
+
+/// Lo añadido desde el byte `from`, hasta el último salto de línea (una línea a medio escribir espera a la
+/// siguiente vuelta); y hasta dónde se ha leído. `Err` si el archivo es ahora más corto (se vació o rotó).
+pub(crate) fn read_new(p: &Path, from: u64) -> io::Result<Option<(String, u64)>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::File::open(p)?;
+    let len = f.metadata()?.len();
+    if len < from {
+        return Err(io::Error::other("el archivo se ha acortado"));
+    }
+    if len == from {
+        return Ok(None);
+    }
+    f.seek(SeekFrom::Start(from))?;
+    let mut buf = Vec::new();
+    f.take(len - from).read_to_end(&mut buf)?;
+    let Some(end) = buf.iter().rposition(|&b| b == b'\n') else { return Ok(None) };
+    Ok(Some((String::from_utf8_lossy(&buf[..=end]).replace("\r\n", "\n"), from + end as u64 + 1)))
 }
 
 pub(crate) fn mtime(path: &Path) -> Option<std::time::SystemTime> {
@@ -160,7 +213,9 @@ impl Doc {
         let mtime = mtime(&path);
         let text = Buffer::new(text);
         let csv = crate::csv_view::is_csv(&path).then(Default::default);
-        Doc { path, text, readonly, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal: None, preview_text: None, changed: false, mtime, conflict: false, help: false, backup: None, seen: (0, 0.0), depths: vec![0], unit: 0, wrapped: None, image: None, pdf: None, csv, hints: vec![], hints_ver: u64::MAX, git_base: None, git_marks: (u64::MAX, vec![]), blame: None }
+        let follow = is_log(&path).then(|| Follow { on: true, len: file_len(&path), partial: false });
+        let reveal = follow.as_ref().map(|_| (text.len(), text.len()));
+        Doc { path, text, readonly, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal, preview_text: None, changed: false, mtime, conflict: false, help: false, backup: None, seen: (0, 0.0), depths: vec![0], unit: 0, wrapped: None, image: None, pdf: None, csv, hints: vec![], hints_ver: u64::MAX, git_base: None, git_marks: (u64::MAX, vec![]), blame: None, follow }
     }
 
     /// Cursor principal de la vista de la izquierda.
@@ -179,6 +234,11 @@ impl Doc {
         true
     }
 
+    /// No se puede escribir: solo lectura, siguiendo el registro o cargado a medias.
+    pub(crate) fn locked(&self) -> bool {
+        self.readonly.is_some() || self.follow.as_ref().is_some_and(|f| f.on || f.partial)
+    }
+
     pub(crate) fn name(&self) -> String {
         self.path.file_name().unwrap_or_default().to_string_lossy().into_owned()
     }
@@ -186,6 +246,9 @@ impl Doc {
     pub(crate) fn save(&mut self) -> io::Result<()> {
         if self.image.is_some() || self.pdf.is_some() {
             return Err(io::Error::other("Forja no edita imágenes ni PDF"));
+        }
+        if self.follow.as_ref().is_some_and(|f| f.partial) {
+            return Err(io::Error::other("solo se cargó el final del archivo; guardarlo borraría el resto"));
         }
         if self.readonly.is_some() {
             return Err(io::Error::other("está en solo lectura; pulsa «Editar igualmente» arriba del editor si quieres guardarlo"));
@@ -204,5 +267,21 @@ impl Doc {
         self.conflict = false;
         self.mtime = mtime(&self.path);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod follow_tests {
+    use super::*;
+
+    #[test]
+    fn reads_only_whole_new_lines() {
+        let p = std::env::temp_dir().join(format!("forja-seguir-{}.log", std::process::id()));
+        fs::write(&p, "uno\ndos\r\ntr").unwrap();
+        assert_eq!(read_new(&p, 0).unwrap(), Some(("uno\ndos\n".into(), 9)));
+        assert_eq!(read_new(&p, 9).unwrap(), None, "«tr» espera a su salto de línea");
+        assert_eq!(read_tail(&p, 6).unwrap(), ("tr".into(), 11), "del final, desde la primera línea entera");
+        assert!(read_new(&p, 50).is_err(), "más corto: se vació o rotó");
+        fs::remove_file(&p).unwrap();
     }
 }

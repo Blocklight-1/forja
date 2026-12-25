@@ -168,6 +168,8 @@ struct App {
     /// Para mirar los archivos del disco al volver a la ventana o cada poco mientras corre una tarea.
     focused: bool,
     last_check: f64,
+    /// Última vez que se miraron los registros que se siguen.
+    follow_at: f64,
     /// Aviso en el centro de la ventana (archivo binario) y su casilla «No volver a mostrar».
     modal: Option<Modal>,
     modal_mute: bool,
@@ -590,6 +592,7 @@ impl eframe::App for App {
             self.git_refresh();
             self.reload_clean();
         }
+        self.follow_logs(ctx);
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         let now = ctx.input(|i| i.time);
         let running = self.procs.iter().any(|p| p.running());
@@ -1187,12 +1190,32 @@ impl eframe::App for App {
                 hovered = out.2;
             } else if let Some(d) = self.docs.get_mut(self.active) {
                 let is_md = d.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
-                if is_md {
-                    ui.toggle_value(&mut d.preview, "Vista previa");
-                }
-                if csv_view::is_csv(&d.path) && ui.button(format!("{} Ver como tabla", ph::TABLE)).clicked() {
-                    d.csv = Some(Default::default());
-                }
+                ui.horizontal(|ui| {
+                    if is_md {
+                        ui.toggle_value(&mut d.preview, "Vista previa");
+                    }
+                    if csv_view::is_csv(&d.path) && ui.button(format!("{} Ver como tabla", ph::TABLE)).clicked() {
+                        d.csv = Some(Default::default());
+                    }
+                    let mut on = d.follow.as_ref().is_some_and(|f| f.on);
+                    let tip = "Seguir el archivo: va leyendo lo que se añade al final (un registro, por ejemplo) y baja hasta ahí. Mientras, en solo lectura";
+                    if ui.toggle_value(&mut on, format!("{} Seguir", ph::ARROW_LINE_DOWN)).on_hover_text(tip).changed() {
+                        let partial = d.follow.as_ref().is_some_and(|f| f.partial);
+                        if on && d.dirty {
+                            self.toasts.error("Guarda antes los cambios: al seguir el archivo se lee del disco");
+                        } else if on {
+                            // Desde lo que hay en disco ahora: lo de antes ya está en la pestaña.
+                            d.follow = Some(doc::Follow { on, len: doc::file_len(&d.path), partial });
+                            d.reveal = Some((d.text.len(), d.text.len()));
+                        } else {
+                            d.follow = partial.then_some(doc::Follow { on, len: 0, partial });
+                            d.mtime = doc::mtime(&d.path);
+                        }
+                    }
+                    if d.follow.as_ref().is_some_and(|f| f.partial) {
+                        ui.weak("Archivo enorme: solo el final, en solo lectura");
+                    }
+                });
                 let out = if is_md && d.preview {
                     ui.columns(2, |c| {
                         let out = editor(&mut c[0], d, &self.hl, &diags, &opts, &marks, current, &occ, 0);

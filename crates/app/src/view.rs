@@ -377,8 +377,9 @@ pub fn editor(
         let comment = comment_tokens(&ext);
         // Ancho de fila del frame anterior: el de este se calcula después, al dibujar.
         let wrap = d.wrapped.as_ref().filter(|_| opts.wrap).map(|w| w.1);
+        let locked = d.locked();
         for e in ui.input(|i| i.filtered_events(&filter)) {
-            moved |= handle(ui, &mut d.text, v, &e, page, &mut preedit, d.readonly.is_some(), comment, wrap);
+            moved |= handle(ui, &mut d.text, v, &e, page, &mut preedit, locked, comment, wrap);
         }
     }
     if moved {

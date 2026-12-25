@@ -55,6 +55,21 @@ impl App {
             self.active = self.docs.len() - 1;
             return;
         }
+        // Un .log enorme: solo su final, para seguirlo sin llenar la memoria.
+        if doc::is_log(&path) && doc::file_len(&path) > doc::TAIL {
+            match doc::read_tail(&path, doc::TAIL) {
+                Ok((text, len)) => {
+                    let mut d = Doc::new(path.clone(), &text, Disk::default(), None);
+                    d.follow = Some(doc::Follow { on: true, len, partial: true });
+                    forja_config::remember(&mut self.settings.recent_files, &path);
+                    self.docs.push(d);
+                    self.active = self.docs.len() - 1;
+                    self.toasts.add(format!("{} ocupa {} MB: se ve solo el final ({} MB), en solo lectura", path.display(), len >> 20, doc::TAIL >> 20));
+                }
+                Err(e) => self.toasts.error(&format!("No se pudo abrir {}: {e}", path.display())),
+            }
+            return;
+        }
         match disk::read(&path) {
             Ok((text, disk, Some(Warn::Binary))) if !self.muted("binario") => {
                 (self.modal, self.modal_mute) = (Some(Modal::Binary(path, text, disk)), false);
@@ -589,12 +604,47 @@ impl App {
         }
     }
 
+    /// Registros que se siguen: cada medio segundo, lo añadido al final. Solo pide frames mientras se sigue alguno.
+    pub(crate) fn follow_logs(&mut self, ctx: &egui::Context) {
+        if !self.docs.iter().any(|d| d.follow.as_ref().is_some_and(|f| f.on)) {
+            return;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        let now = ctx.input(|i| i.time);
+        if now - self.follow_at < 0.5 {
+            return;
+        }
+        self.follow_at = now;
+        for d in &mut self.docs {
+            let Some(f) = d.follow.as_mut().filter(|f| f.on) else { continue };
+            match doc::read_new(&d.path, f.len) {
+                Ok(Some((text, len))) => {
+                    // shortcut: lo añadido entra en el deshacer; si un registro muy hablador lo hace pesar, añadir sin historial.
+                    let end = d.text.len();
+                    d.text.replace(0, vec![(end, end, text)]);
+                    f.len = len;
+                    d.reveal = Some((d.text.len(), d.text.len()));
+                    (d.changed, d.mtime) = (true, mtime(&d.path));
+                }
+                Ok(None) => {}
+                // Se vació o rotó: se vuelve a leer desde el principio (o su final, si es enorme).
+                Err(_) => {
+                    let Ok((text, len)) = doc::read_tail(&d.path, doc::TAIL) else { continue };
+                    d.text.set_text(0, &text);
+                    (f.len, f.partial) = (len, f.partial || len > doc::TAIL);
+                    d.reveal = Some((d.text.len(), d.text.len()));
+                    d.changed = true;
+                }
+            }
+        }
+    }
+
     /// Recarga los archivos abiertos que han cambiado fuera de Forja. Si además tienen cambios sin
     /// guardar aquí, no los toca y avisa encima del editor.
     pub(crate) fn check_disk(&mut self) {
         for d in &mut self.docs {
             let now = mtime(&d.path);
-            if now.is_none() || now == d.mtime {
+            if now.is_none() || now == d.mtime || d.follow.as_ref().is_some_and(|f| f.on || f.partial) {
                 continue;
             }
             if d.dirty {
