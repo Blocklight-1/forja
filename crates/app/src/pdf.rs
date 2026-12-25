@@ -3,7 +3,11 @@
 //!
 //! Protocolo: Forja escribe órdenes de una línea en su entrada (`pagina <n> <ancho>`, `texto <n>`) y el motor
 //! contesta con tramas `letra + largo (u32) + datos`: `A` abierto (JSON), `P` página dibujada, `T` texto y enlaces
-//! de una página (JSON), `E` error. Al cerrarse su entrada, el motor acaba.
+//! de una página (JSON), `E` error. Si el PDF tiene contraseña, antes de `A` manda `W` (datos «1» si la anterior
+//! no valía) y espera la línea `clave <contraseña>`. Al cerrarse su entrada, el motor acaba.
+//!
+//! Poner o quitar la contraseña (`forja --pdf-clave <entrada> <salida>`, contraseñas actual y nueva por su
+//! entrada, una por línea) va con lopdf, también en un proceso aparte: PDFium no sabe cifrar.
 
 use std::{
     fs,
@@ -95,10 +99,22 @@ fn serve(dll: &Path, file: &Path, inp: impl BufRead, mut out: impl Write) -> i32
         Ok(b) => Pdfium::new(b),
         Err(e) => return fail(&mut out, format!("No se pudo cargar PDFium: {e:?}")),
     };
-    let doc = match pdfium.load_pdf_from_file(file, None) {
-        Ok(d) => d,
-        Err(PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError)) => return fail(&mut out, "El PDF tiene contraseña; Forja aún no los abre".into()),
-        Err(e) => return fail(&mut out, format!("No se pudo abrir el PDF: {e:?}")),
+    let mut lines = inp.lines();
+    let mut password: Option<String> = None;
+    let doc = loop {
+        match pdfium.load_pdf_from_file(file, password.as_deref()) {
+            Ok(d) => break d,
+            Err(PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError)) => {
+                if frame(&mut out, b'W', if password.is_some() { b"1" } else { b"0" }).is_err() {
+                    return 0;
+                }
+                match lines.next() {
+                    Some(Ok(l)) if l.starts_with("clave ") => password = Some(l["clave ".len()..].to_owned()),
+                    _ => return 0, // Forja se ha ido o se cerró la pestaña
+                }
+            }
+            Err(e) => return fail(&mut out, format!("No se pudo abrir el PDF: {e:?}")),
+        }
     };
     let page_of = |d: Option<PdfDestination>| d.and_then(|d| d.page_index().ok()).map(|p| p as usize);
     let mut opened = Opened { pages: doc.pages().iter().map(|p| [p.width().value, p.height().value]).collect(), outline: vec![] };
@@ -116,7 +132,7 @@ fn serve(dll: &Path, file: &Path, inp: impl BufRead, mut out: impl Write) -> i32
     if frame(&mut out, b'A', &serde_json::to_vec(&opened).unwrap()).is_err() {
         return 0;
     }
-    for line in inp.lines() {
+    for line in lines {
         let Ok(line) = line else { break };
         let mut w = line.split_whitespace();
         let (cmd, n, width) = (w.next(), w.next().and_then(|n| n.parse::<i32>().ok()), w.next().and_then(|n| n.parse::<i32>().ok()));
@@ -160,6 +176,47 @@ fn serve(dll: &Path, file: &Path, inp: impl BufRead, mut out: impl Write) -> i32
     0
 }
 
+/// Copia `input` en `output` con la contraseña `new` (AES-256) o, si está vacía, sin ninguna. `old` abre el original.
+pub fn rekey(input: &Path, output: &Path, old: &str, new: &str) -> Result<(), String> {
+    use lopdf::encryption::crypt_filters::{Aes256CryptFilter, CryptFilter};
+    use lopdf::{Document, EncryptionState, EncryptionVersion, Permissions};
+    let mut doc = Document::load(input).map_err(|e| format!("No se pudo leer el PDF: {e}"))?;
+    if doc.is_encrypted() {
+        doc.decrypt(old).map_err(|_| "La contraseña actual no es correcta".to_owned())?;
+    }
+    if !new.is_empty() {
+        let mut key = [0u8; 32];
+        getrandom::fill(&mut key).map_err(|e| e.to_string())?;
+        let filter: std::sync::Arc<dyn CryptFilter> = std::sync::Arc::new(Aes256CryptFilter);
+        let v = EncryptionVersion::V5 {
+            encrypt_metadata: true,
+            crypt_filters: std::collections::BTreeMap::from([(b"StdCF".to_vec(), filter)]),
+            file_encryption_key: &key,
+            stream_filter: b"StdCF".to_vec(),
+            string_filter: b"StdCF".to_vec(),
+            owner_password: new,
+            user_password: new,
+            permissions: Permissions::all(),
+        };
+        let state = EncryptionState::try_from(v).map_err(|e| e.to_string())?;
+        doc.encrypt(&state).map_err(|e| format!("No se pudo cifrar: {e}"))?;
+    }
+    doc.save(output).map(|_| ()).map_err(|e| format!("No se pudo guardar {}: {e}", output.display()))
+}
+
+/// El proceso de `--pdf-clave`: lee las dos contraseñas de su entrada. Si falla, el porqué va por su salida de error.
+pub fn rekey_worker(input: &Path, output: &Path) -> i32 {
+    let mut l = io::stdin().lock().lines().map_while(Result::ok);
+    let (old, new) = (l.next().unwrap_or_default(), l.next().unwrap_or_default());
+    match rekey(input, output, &old, &new) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprint!("{e}");
+            1
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,11 +239,17 @@ mod tests {
         let dll = library().unwrap();
         assert_eq!(library().unwrap(), dll, "la segunda vez reutiliza el que ya está");
         // Un PDF mínimo de una página A4 con «Hola» escrito.
-        let pdf = std::env::temp_dir().join("forja-prueba.pdf");
-        fs::write(&pdf, MINI_PDF).unwrap();
+        // Cifrado con lopdf: PDFium pide la contraseña y abre con ella (PDFium solo se enlaza una vez por proceso,
+        // así que todo va en una sola llamada al motor).
+        let plain = std::env::temp_dir().join("forja-prueba.pdf");
+        let pdf = std::env::temp_dir().join("forja-prueba-clave.pdf");
+        fs::write(&plain, MINI_PDF).unwrap();
+        rekey(&plain, &pdf, "", "ñu 1").unwrap();
         let mut buf = Vec::new();
-        assert_eq!(serve(&dll, &pdf, &b"pagina 0 100\ntexto 0\n"[..], &mut buf), 0);
+        assert_eq!(serve(&dll, &pdf, &b"clave mal\nclave \xc3\xb1u 1\npagina 0 100\ntexto 0\n"[..], &mut buf), 0);
         let mut out = &buf[..];
+        assert_eq!(read_frame(&mut out).unwrap(), (b'W', b"0".to_vec()));
+        assert_eq!(read_frame(&mut out).unwrap(), (b'W', b"1".to_vec()), "la primera no valía");
         let (tag, data) = read_frame(&mut out).unwrap();
         assert_eq!(tag, b'A', "{}", String::from_utf8_lossy(&data));
         let opened: Opened = serde_json::from_slice(&data).unwrap();
@@ -197,6 +260,10 @@ mod tests {
         let (tag, data) = read_frame(&mut out).unwrap();
         let t: Text = serde_json::from_slice(&data).unwrap();
         assert_eq!((tag, t.chars.iter().map(|c| c.0).collect::<String>()), (b'T', "Hola".to_owned()));
+        // Quitarla en otra copia.
+        assert!(rekey(&pdf, &plain, "mal", "").is_err());
+        rekey(&pdf, &plain, "ñu 1", "").unwrap();
+        assert!(!lopdf::Document::load(&plain).unwrap().is_encrypted());
     }
 
     #[cfg(windows)]

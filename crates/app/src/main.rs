@@ -61,6 +61,9 @@ fn main() -> eframe::Result {
     if args.len() == 4 && args[1] == "--motor-pdf" {
         std::process::exit(pdf::worker(Path::new(&args[2]), Path::new(&args[3])));
     }
+    if args.len() == 4 && args[1] == "--pdf-clave" {
+        std::process::exit(pdf::rekey_worker(Path::new(&args[2]), Path::new(&args[3])));
+    }
     #[cfg(windows)]
     kill_children_on_exit();
     let icon = egui::IconData { rgba: include_bytes!("../assets/forja-64.rgba").to_vec(), width: 64, height: 64 };
