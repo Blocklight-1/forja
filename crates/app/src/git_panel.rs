@@ -4,6 +4,45 @@ use super::*;
 
 const READING: &str = "Leyendo el estado de git";
 const LOADING: &str = "Leyendo el historial de git";
+const WRITING: &str = "Escribiendo el mensaje del commit";
+/// Lo que se manda como mucho al escribir el mensaje del commit (unos 10 000 tokens).
+const MAX_DIFF: usize = 40_000;
+
+/// Recorta `s` a `max` bytes (sin partir un carácter); `true` si recortó.
+fn cut_diff(s: &str, max: usize) -> (String, bool) {
+    if s.len() <= max {
+        return (s.to_owned(), false);
+    }
+    let end = (0..=max).rev().find(|&i| s.is_char_boundary(i)).unwrap_or(0);
+    (format!("{}\n[… recortado]", &s[..end]), true)
+}
+
+/// Pide el mensaje del commit al modelo del chat, en una conversación aparte, sin herramientas que escriban.
+fn write_message(provider: &forja_config::Provider, model: &str, effort: forja_agent::Effort, root: &Path, diffs: &str, past: &str, wake: forja_agent::Wake) -> Result<String, String> {
+    use forja_agent::Event;
+    let key = forja_agent::key::load(&provider.name);
+    let agent = forja_agent::Agent::start(provider, key, root.to_path_buf(), forja_config::Permission::Plan, vec![], wake)?;
+    agent.set_locked(true);
+    let prompt = format!(
+        "Escribe el mensaje de commit para estas diferencias. Una primera línea de 72 caracteres como mucho que diga qué \
+         cambia y, si hace falta, una línea en blanco y unas pocas líneas más. En el idioma y el estilo de los últimos \
+         mensajes del repositorio:\n{past}\nResponde solo con el mensaje, sin comillas ni explicaciones, y sin usar \
+         herramientas.\n\n{diffs}"
+    );
+    agent.send(prompt, model, effort);
+    let mut text = String::new();
+    while let Ok(e) = agent.rx.recv() {
+        match e {
+            Event::Text(t) => text.push_str(&t),
+            Event::Ask { reply, .. } => drop(reply.send(false)),
+            Event::Run { reply, .. } => drop(reply.send(String::new())),
+            Event::Done(_) => break,
+            Event::Error(e) => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(text.trim().trim_matches('`').trim().to_owned())
+}
 
 impl App {
     /// Lee el estado de git en otro hilo (si no se está leyendo ya); lo aplica `git_poll`.
@@ -61,6 +100,13 @@ impl App {
                 }
                 GitOut::Diff(title, text) => self.git.diff = Some((title, text)),
                 GitOut::Log(path, log) => self.history = Some((path, log)),
+                GitOut::Message(Ok(msg), cut) => {
+                    self.git.msg = msg;
+                    if cut {
+                        self.toasts.add("Las diferencias eran muy grandes: la IA solo vio el principio. Revisa el mensaje");
+                    }
+                }
+                GitOut::Message(Err(e), _) => self.toasts.error(format!("No se pudo escribir el mensaje: {e}")),
             }
         }
     }
@@ -129,6 +175,10 @@ impl App {
         let mut run = None;
         // Órdenes que cambian el repositorio: van a otro hilo después de dibujar.
         let mut bg: Vec<(String, Box<dyn FnOnce() -> GitOut + Send>)> = vec![];
+        // Para «Escribir el mensaje»: el modelo del chat y su proveedor.
+        let ai = self.chat.model.clone().and_then(|(p, m)| Some((self.settings.providers.iter().find(|x| x.name == p)?.clone(), m)));
+        let (effort, wake) = (self.settings.effort, self.lsp.wake.clone());
+        let writing = self.git_jobs.iter().any(|j| j.title == WRITING);
         let g = &mut self.git;
         let Some(status) = g.status.as_ref() else { return };
         match status {
@@ -202,6 +252,18 @@ impl App {
                     });
                     ui.add(egui::TextEdit::multiline(&mut g.msg).hint_text("Mensaje del commit").desired_rows(2).desired_width(f32::INFINITY));
                     let n = g.checked.len();
+                    let tip = if ai.is_none() { "Elige antes un modelo en el chat" } else { "La IA del chat escribe el mensaje a partir de las diferencias de los archivos marcados (se mandan al proveedor, como en el chat). Revísalo antes del commit" };
+                    let b = egui::Button::new(format!("{} Escribir el mensaje", ph::SPARKLE));
+                    if ui.add_enabled(n > 0 && ai.is_some() && !writing, b).on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+                        let (r, (provider, model)) = (root.clone(), ai.clone().unwrap());
+                        let files: Vec<(String, String)> = st.files.iter().filter(|(_, p)| g.checked.contains(p)).cloned().collect();
+                        bg.push((WRITING.into(), Box::new(move || {
+                            let diffs: String = files.iter().map(|(xy, p)| format!("--- {p}\n{}\n", git::diff(&r, xy, p))).collect();
+                            let (diffs, cut) = cut_diff(&diffs, MAX_DIFF);
+                            let past = git::git(&r, &["log", "-5", "--format=%s"]).unwrap_or_default();
+                            GitOut::Message(write_message(&provider, &model, effort, &r, &diffs, &past, wake), cut)
+                        })));
+                    }
                     if ui.add_enabled(n > 0 && !g.msg.trim().is_empty(), egui::Button::new(format!("{} Commit ({n} archivos)", ph::GIT_COMMIT))).clicked() {
                         let (r, files, msg) = (root.clone(), g.checked.iter().cloned().collect::<Vec<_>>(), g.msg.trim().to_owned());
                         bg.push(("Haciendo el commit".into(), Box::new(move || match git::commit(&r, &files, &msg) {
@@ -400,5 +462,15 @@ impl App {
         let (from, to) = (r.line_to_char(a), r.line_to_char((z + 1).min(r.len_lines())));
         d.text.replace(0, vec![(from, to, text)]);
         (d.dirty, d.changed) = (true, true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn diff_is_cut_on_a_char() {
+        assert_eq!(super::cut_diff("abc", 5), ("abc".to_owned(), false));
+        let (s, cut) = super::cut_diff("añb", 2);
+        assert!(cut && s.starts_with("a\n"));
     }
 }

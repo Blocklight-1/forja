@@ -319,6 +319,8 @@ enum GitOut {
     Note(String, bool),
     Diff(String, String),
     Log(PathBuf, Result<Vec<git::Commit>, String>),
+    /// Mensaje de commit escrito por la IA; `true` si las diferencias se recortaron.
+    Message(Result<String, String>, bool),
 }
 
 #[derive(Default)]

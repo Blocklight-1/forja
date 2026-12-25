@@ -196,6 +196,7 @@ python = "pyright-langserver --stdio"
 - `Ctrl+Mayús+G` abre git en el lateral. Necesita `git` instalado en el equipo.
 - Muestra la rama (la lista sirve para cambiar de rama) y una caja para crear una nueva.
 - **Cambios**: cada archivo cambiado con su estado. Un clic en el nombre muestra sus diferencias. Marca las casillas de los que quieras incluir, escribe el mensaje y pulsa **Commit**.
+- **Escribir el mensaje**: la IA del chat (el modelo elegido allí) lee las diferencias de los archivos marcados y rellena el mensaje, en el estilo de los últimos commits; revísalo antes del commit. Esas diferencias salen hacia el proveedor de IA, como lo que se manda en el chat. Si son enormes, solo se manda el principio (unos 40 000 caracteres) y se avisa.
 - **Pull** y **Push** se ejecutan en la terminal, para que veas lo que dicen. Tras un pull, los archivos abiertos sin cambios se recargan.
 - Si la carpeta no es un repositorio, ofrece crearlo.
 - La barra de estado muestra la rama; un clic abre el panel de git.
