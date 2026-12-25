@@ -275,6 +275,8 @@ pub struct Settings {
     pub session: Session,
     /// Las pestañas de cada carpeta (solo de las recientes), para reabrirlas al volver a ella.
     pub projects: HashMap<PathBuf, Session>,
+    /// Marcas que busca «Pendientes» además de TODO, FIXME, HACK y XXX.
+    pub todo_words: Vec<String>,
     /// Al abrir Forja sin nada en la orden: la última carpeta con sus pestañas (si no, la bienvenida).
     pub open_last: bool,
     /// Carpetas de confianza (y todo lo que hay dentro). En las demás, modo restringido.

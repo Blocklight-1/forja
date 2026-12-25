@@ -180,6 +180,7 @@ python = "pyright-langserver --stdio"
 
 - **Esquema** (icono de árbol en el lateral): las clases, funciones, métodos y variables del archivo activo, sangrados según dónde están. La fila del símbolo donde está el cursor va marcada y un clic lleva a él. Lo da el servidor de lenguaje: sin servidor no hay esquema.
 - **Historial** (icono de reloj en el lateral): los commits de git que tocaron el archivo activo, del más nuevo al más viejo, con fecha y autor; sigue al archivo aunque se haya renombrado. Un clic en uno muestra lo que cambió en ese archivo en ese commit. El botón de flechas lo vuelve a leer.
+- **Pendientes** (icono de casilla en el lateral): todos los `TODO`, `FIXME`, `HACK` y `XXX` del proyecto, agrupados por archivo; un clic lleva a la línea. Se buscan en otro hilo al abrir el panel (respeta `.gitignore`); el botón de flechas vuelve a buscar. En Ajustes › General se añaden más marcas (por ejemplo `NOTA`).
 - **Historial local** (arriba del mismo panel, «Guardado en Forja»): cada vez que guardas, Forja apunta una versión del archivo, aunque no uses git. Un clic en la fecha muestra qué cambia desde esa versión hasta lo que tienes ahora; la flecha curva vuelve a ella (queda sin guardar y `Ctrl+Z` lo deshace). Se guardan 30 días y como mucho 200 MB en total (se borran las más viejas); los archivos de más de 10 MB no entran.
 - En el lateral solo la pestaña elegida lleva nombre; las demás lo muestran al pasar el ratón.
 

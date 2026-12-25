@@ -342,6 +342,7 @@ impl App {
         self.dirs.clear();
         self.root = Some(dir.clone());
         self.search.hits.clear();
+        self.todos = None;
         self.git_refresh();
         if let Some(s) = self.settings.projects.get(&dir).cloned().filter(|_| switching) {
             self.restore(&s);

@@ -194,6 +194,9 @@ struct App {
     web_req: Option<String>,
     /// Trabajos en otro hilo: buscar y reemplazar en el proyecto, la lista de «Ir a archivo» y git.
     search_job: Option<job::Job<Vec<search::Hit>>>,
+    /// Pendientes (TODO, FIXME…): filas de la lista y resultados; `None` hasta abrir el panel.
+    todos: Option<(Vec<(bool, usize)>, Vec<search::Hit>)>,
+    todo_job: Option<job::Job<Vec<search::Hit>>>,
     replace_job: Option<job::Job<io::Result<usize>>>,
     files_job: Option<job::Job<Vec<PathBuf>>>,
     git_jobs: Vec<job::Job<GitOut>>,
@@ -268,6 +271,7 @@ enum Tab {
     Git,
     Outline,
     History,
+    Todo,
 }
 
 enum Page {
@@ -891,6 +895,7 @@ impl eframe::App for App {
             (Tab::Git, ph::GIT_BRANCH, "Git (Ctrl+Mayús+G)"),
             (Tab::Outline, ph::TREE_STRUCTURE, "Esquema"),
             (Tab::History, ph::CLOCK_COUNTER_CLOCKWISE, "Historial"),
+            (Tab::Todo, ph::CHECK_SQUARE, "Pendientes (TODO, FIXME…)"),
         ];
         // Barra de iconos vertical en el borde, por fuera del lateral; un clic en el icono abierto lo cierra.
         let rail = look.rail() && look.explorer != Side::Hidden;
@@ -991,6 +996,13 @@ impl eframe::App for App {
                     });
                     if again { (self.history, self.versions) = (None, None) }
                     self.history_panel(ui)
+                }
+                Tab::Todo => {
+                    let mut again = false;
+                    parts::header(ui, ph::CHECK_SQUARE, "Pendientes", |ui| {
+                        again = parts::icon_button(ui, ph::ARROWS_CLOCKWISE, "Volver a buscar").clicked();
+                    });
+                    self.todo_panel(ui, again)
                 }
             }
         });

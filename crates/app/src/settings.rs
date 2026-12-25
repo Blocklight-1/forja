@@ -222,6 +222,18 @@ impl App {
                     changed = true;
                 }
                 ui.add_space(8.0);
+                ui.strong("Pendientes");
+                ui.horizontal(|ui| {
+                    ui.label(format!("Además de {}:", crate::search_panel::TODO_WORDS.join(", ")));
+                    let mut words = self.settings.todo_words.join(", ");
+                    let r = ui.add(egui::TextEdit::singleline(&mut words).hint_text("NOTA, REVISAR").desired_width(180.0));
+                    if r.changed() {
+                        self.settings.todo_words = words.split(',').map(|w| w.trim().to_owned()).filter(|w| !w.is_empty()).collect();
+                        self.todos = None;
+                    }
+                    changed |= r.lost_focus();
+                });
+                ui.add_space(8.0);
                 ui.strong("Al abrir Forja sin nada");
                 changed |= ui.radio_value(&mut self.settings.open_last, false, "La bienvenida").changed();
                 changed |= ui.radio_value(&mut self.settings.open_last, true, "La última carpeta, con sus pestañas").changed();

@@ -256,3 +256,94 @@ impl App {
         }
     }
 }
+
+/// Las marcas que busca «Pendientes», además de las que se añadan en Ajustes › General.
+pub(crate) const TODO_WORDS: [&str; 4] = ["TODO", "FIXME", "HACK", "XXX"];
+
+/// Expresión de «Pendientes»: cualquiera de las marcas como palabra entera, distinguiendo mayúsculas.
+pub(crate) fn todo_pattern(extra: &[String]) -> regex::Regex {
+    let words: Vec<String> = TODO_WORDS.iter().map(|w| w.to_string()).chain(extra.iter().map(|w| w.trim().to_owned()).filter(|w| !w.is_empty())).map(|w| regex::escape(&w)).collect();
+    search::pattern(&words.join("|"), true, true, true).expect("palabras escapadas")
+}
+
+/// Filas de la lista: la cabecera de cada archivo (`true`) y sus resultados, con el índice en `hits`.
+fn todo_rows(hits: &[search::Hit]) -> Vec<(bool, usize)> {
+    let mut rows = Vec::new();
+    for (i, h) in hits.iter().enumerate() {
+        if i == 0 || hits[i - 1].path != h.path {
+            rows.push((true, i));
+        }
+        rows.push((false, i));
+    }
+    rows
+}
+
+impl App {
+    /// Pendientes: TODO, FIXME… del proyecto, agrupados por archivo. Se buscan en otro hilo al abrir el panel y
+    /// con el botón de volver a buscar.
+    pub(crate) fn todo_panel(&mut self, ui: &mut egui::Ui, again: bool) {
+        let Some(root) = self.project_dir() else {
+            ui.weak("Abre una carpeta para ver sus pendientes.");
+            return;
+        };
+        if (again || self.todos.is_none()) && self.todo_job.is_none() {
+            let re = todo_pattern(&self.settings.todo_words);
+            self.todos = Some((Vec::new(), Vec::new()));
+            let r = root.clone();
+            self.todo_job = Some(job::Job::spawn("Buscando pendientes", self.lsp.wake.clone(), move |c| search::find(&r, &re, c)));
+        }
+        if let Some(j) = &self.todo_job {
+            if j.ui(ui) {
+                j.cancel();
+            }
+            if let Some(hits) = j.take() {
+                self.todos = Some((todo_rows(&hits), hits));
+                self.todo_job = None;
+            }
+        }
+        let Some((rows, hits)) = &self.todos else { return };
+        if self.todo_job.is_none() && hits.is_empty() {
+            ui.weak(format!("No hay {} en el proyecto.", TODO_WORDS.join(", ")));
+            return;
+        }
+        let row = ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y;
+        let mut open = None;
+        egui::ScrollArea::both().id_salt("pendientes").auto_shrink(false).show_rows(ui, row, rows.len(), |ui, range| {
+            for &(header, i) in &rows[range] {
+                let h = &hits[i];
+                if header {
+                    let (icon, color) = parts::file_icon(&h.path, ui.visuals().dark_mode);
+                    let rel = h.path.strip_prefix(&root).unwrap_or(&h.path).display().to_string();
+                    let mut job = egui::text::LayoutJob::default();
+                    let fam = egui::FontId::new(ui.style().text_styles[&egui::TextStyle::Body].size, egui::FontFamily::Name(look::FILE_ICONS.into()));
+                    job.append(&format!("{icon} "), 0.0, egui::TextFormat::simple(fam, color));
+                    job.append(&rel, 0.0, egui::TextFormat::simple(egui::TextStyle::Body.resolve(ui.style()), ui.visuals().strong_text_color()));
+                    ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
+                    continue;
+                }
+                let text = format!("    {}  {}", h.line + 1, h.text);
+                let label = egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend).sense(egui::Sense::click());
+                if ui.add(label).clicked() {
+                    open = Some((h.path.clone(), h.line, h.col));
+                }
+            }
+        });
+        if let Some((p, l, c)) = open {
+            self.open_at(p, l, c);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn todo_marks() {
+        let re = todo_pattern(&["NOTA".into(), " ".into()]);
+        assert!(re.is_match("// TODO: algo") && re.is_match("# FIXME") && re.is_match("NOTA: x"));
+        assert!(!re.is_match("todo bien") && !re.is_match("TODOS") && !re.is_match("XXXL"));
+        let hit = |p: &str| search::Hit { path: p.into(), line: 0, col: 0, text: String::new() };
+        assert_eq!(todo_rows(&[hit("a"), hit("a"), hit("b")]), [(true, 0), (false, 0), (false, 1), (true, 2), (false, 2)]);
+    }
+}
