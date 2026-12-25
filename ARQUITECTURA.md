@@ -134,7 +134,7 @@ Orden de trabajo, por uso diario:
    - **Instalar**: botón en Ajustes › Extensiones que abre el selector de archivos para elegir la extensión (.zip, .wasm, .vsix o carpeta). Dónde se descarga es cosa del usuario. Forja la copia a `%APPDATA%\forja\extensiones` (así sigue funcionando aunque se borre o mueva el original) y desde ahí se activa o se quita.
    - Partes, de pocos minutos cada una: **6a** Ajustes › Extensiones (instalar copiando, listar, activar, quitar); **6b** abrir .zip/.vsix al instalar; **6c** temas de color de VS Code (JSON → tema del editor); **6d1** crear archivos y carpetas desde el árbol y el menú Archivo (Ctrl+N; decidido el 21-12-2026) ✅; **6d2** snippets de VS Code (en el autocompletado, con huecos que se recorren con Tab y los repetidos editados a la vez con varios cursores; sin Mayús+Tab) ✅; **6d3** gramáticas de VS Code ✅: el tmLanguage.json se convierte a sublime-syntax (JSON es YAML) y va en un SyntaxSet aparte, que se mira antes que el de serie (unirlos cargaría las ~200 de serie en memoria). Las expresiones que no compilan se saltan; los ámbitos de más de 8 partes se recortan (límite de syntect); `while` se aproxima con un cierre. Con todas las de VS Code: 74 de 75 (falla MagicPython, Forja ya trae Python). RAM: +0,2 MB por una gramática pequeña, +2,2 MB con la de JavaScript, un tema y ShaderLab; **6e–6h** ✅ extensiones con código: `forja.json` (title, wasm, commands, permissions) y un `.wasm` que exporta `memory` y `run()`; Forja le da en el módulo `forja` las funciones command, text, selection, set_text, set_selection, notify y, con permiso, read_file/write_file (dentro de la carpeta abierta), run (en la terminal de Forja, bloqueado en modo restringido) y http_get. Cada orden corre en su hilo con wasmi (`validate` y `portable-dispatch`, que no depende de llamadas en cola y no desborda la pila) y un tope de 2 000 millones de instrucciones; el resultado se aplica solo si el texto no cambió mientras tanto. Los permisos se preguntan al instalar y se cambian en Ajustes › Extensiones (`ext_perms`). Órdenes en el menú Extensiones y en la paleta. Ejemplo en `ejemplos/mayusculas`. Exe: 25 MB (+2 MB con wasmi y la red de las extensiones).
 
-## Plan del hito 13: lo que aún falta frente a VS Code (decidido en entrevista el 21-12-2026, sin empezar)
+## Hito 13: lo que faltaba frente a VS Code (decidido en entrevista el 21-12-2026, hecho del 21 al 25-12-2026)
 
 Orden (cambiado en entrevista el 21-12-2026; el prompt para hacerlo está en `PROMPT_HITO_13.md`): primero los dos fallos conocidos del hito 12, partir `main.rs` en módulos sin cambiar nada de lo que hace, y recuperar lo no guardado junto con el historial local. Después, la lista de abajo por uso diario. El panel de consumo va tras el punto 6.
 
@@ -169,9 +169,22 @@ Prueba de uso largo (hito 13, 9b): `.\prueba-larga.ps1` lanza `forja --prueba-la
 
 Panel de consumo (hito 13, bloque 10; decidido en entrevista el 25-12-2026): código propio, sin crates: en Windows la lista de procesos (Toolhelp) y la memoria privada de cada uno (GetProcessMemoryInfo); en Linux, /proc (escrito, sin probar). Cada fila suma el proceso y sus hijos. Mide una vez por segundo y solo con la ventana abierta. Medido: Forja 38,5 MB, servidor de Dart 125 MB, terminal de PowerShell 56 MB, motor de PDF 4 MB, visor web 99 MB.
 
-Fallos conocidos del hito 12, por arreglar (encontrados al repasar el 21-12-2026):
+Fallos conocidos del hito 12 (encontrados al repasar el 21-12-2026; arreglados en el hito 13: `licencias.py` regenera la lista de crates y `write_file` se niega en modo restringido):
 - `assets/licencias.txt` es del 19-12-2026 y no incluye `wasmi` ni sus dependencias, que ya van dentro del exe. Hay que regenerarlo antes de repartir Forja a nadie.
 - `write_file` de las extensiones no mira el modo restringido: una extensión con permiso de disco escribe en una carpeta en la que aún no se confía.
+
+Pendiente tras el hito 13:
+- Atajos del propio editor (Ctrl+D, Ctrl+/, flechas…): aún fijos.
+- Visor de PDF: contraseñas, seleccionar entre páginas y la versión de Linux de PDFium.
+- Terminal: ratón dentro de los programas; en Linux, matar los hijos de cada proceso.
+- Ajuste de línea: las flechas ↑↓ van por líneas, no por filas; tabuladores y caracteres anchos cuentan como uno al partir.
+- Pistas en línea solo en archivos de hasta 5000 líneas.
+- Paréntesis de colores: también cuentan los de cadenas y comentarios de varias líneas.
+- Selección en columna (Mayús+Alt+arrastrar) y soltar archivos en la ventana: sin probar en la ventana (la herramienta de pruebas no puede hacer esos gestos).
+- Aviso de versión nueva: falta el repositorio público (constante `UPDATES_REPO`).
+- Uso largo: en una vuelta la RAM subió despacio de 46,0 a 49,3 MB antes de bajar; mirarlo con una ejecución más larga.
+- Linux: lo de Windows va tras `#[cfg(windows)]` con alternativa, pero nada se ha compilado ni probado en Linux.
+- La carpeta `..\forja-base` es un worktree de git en el commit de antes del hito, para medir la RAM uno junto al otro: se puede quitar con `git worktree remove ../forja-base`.
 
 Para el hito 14 (decidido): visor hexadecimal para binarios, CSV como tabla, peticiones HTTP desde un archivo `.http`, seguir un registro en vivo, mensaje de commit escrito por el chat, lista de TODO y FIXME, y una sesión por proyecto.
 
@@ -192,6 +205,7 @@ Cada hito acaba con una medición de RAM (memoria privada, ventana maximizada co
 | 7 | 39 MB (con ajustes, chat y git abiertos; exe de 19,5 MB) |
 | 9 | 41 MB (editor dividido, chat con NVIDIA NIM y servidor de Dart abiertos; exe de 21 MB) |
 | 12 | Sin extensiones, lo mismo que justo antes del hito, medidos uno junto al otro: ventana pequeña 34,7 (antes 34,7); maximizada en el monitor del portátil (1920×1080 al 125 %) 44,4 (antes 44,0). Con extensiones de VS Code instaladas sube lo que pesan sus datos: +3–4 MB con la de JavaScript (gramática grande y snippets), +0,2 MB con una gramática pequeña. Con el diseño 1 (fuentes de Windows) unos 41 MB en ventana pequeña. Exe de 25 MB (23 antes de las extensiones con código). En reposo, CPU a cero |
+| 13 | Medido uno junto al otro con la versión de antes del hito (`medir-ram.ps1`: diseño 7, archivo pequeño, sin extensiones): ventana pequeña 38,1 (antes 38,1); maximizada 45,5 (antes 45,3). Las cifras absolutas son algo más altas que en el hito 12 porque el guion abre un `.rs` con colores en vez de un texto. Exe de 33,0 MB (25,0 antes: +3,9 PDFium comprimido, +1,2 pdfium-render, +1,2 el terminal, +1,3 formatos de imagen, +0,3 wry). Cerrados, los visores web, de PDF y de imágenes no gastan nada; abiertos, visor web ~100 MB en 6 procesos y motor de PDF ~4 MB. Prueba de uso largo: no crece (45,1 → 45,4 MB en 50 s) |
 | 10 | 37,5 MB con un archivo pequeño (el editor anterior, 37,7). Con uno de 100 000 líneas: 39–41 MB, se abre en menos de 1,5 s y en reposo gasta un tic de CPU cada 10 s; el anterior tardaba más de 4 s en abrirlo, gastaba 640 MB, 1,5 s de CPU cada 10 s en reposo y ~130 ms por AvPág (ahora ~35 ms, lo mismo que un frame vacío de egui en este equipo) |
 
 ## Notas
