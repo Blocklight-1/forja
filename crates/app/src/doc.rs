@@ -43,6 +43,8 @@ pub(crate) struct Doc {
     pub(crate) image: Option<crate::image_view::ImageView>,
     /// Es un PDF: se ve en su visor (con el motor en otro proceso) y nunca se guarda.
     pub(crate) pdf: Option<crate::pdf_view::PdfView>,
+    /// Es un CSV y se ve como tabla (de serie); `None` en modo texto.
+    pub(crate) csv: Option<crate::csv_view::CsvView>,
     /// Pistas en línea del servidor (línea, columna, texto), ordenadas, y la versión del texto de la que son.
     pub(crate) hints: Vec<(usize, usize, String)>,
     pub(crate) hints_ver: u64,
@@ -157,7 +159,8 @@ impl Doc {
     pub(crate) fn new(path: PathBuf, text: &str, disk: Disk, readonly: Option<Warn>) -> Doc {
         let mtime = mtime(&path);
         let text = Buffer::new(text);
-        Doc { path, text, readonly, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal: None, preview_text: None, changed: false, mtime, conflict: false, help: false, backup: None, seen: (0, 0.0), depths: vec![0], unit: 0, wrapped: None, image: None, pdf: None, hints: vec![], hints_ver: u64::MAX, git_base: None, git_marks: (u64::MAX, vec![]), blame: None }
+        let csv = crate::csv_view::is_csv(&path).then(Default::default);
+        Doc { path, text, readonly, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal: None, preview_text: None, changed: false, mtime, conflict: false, help: false, backup: None, seen: (0, 0.0), depths: vec![0], unit: 0, wrapped: None, image: None, pdf: None, csv, hints: vec![], hints_ver: u64::MAX, git_base: None, git_marks: (u64::MAX, vec![]), blame: None }
     }
 
     /// Cursor principal de la vista de la izquierda.

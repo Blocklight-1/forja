@@ -12,6 +12,7 @@ mod extensions;
 mod files;
 mod git;
 mod git_panel;
+mod csv_view;
 mod image_view;
 mod job;
 mod keys;
@@ -1150,6 +1151,12 @@ impl eframe::App for App {
             } else if let Some(d) = self.docs.get_mut(self.active).filter(|d| d.image.is_some()) {
                 let name = d.path.display().to_string();
                 d.image.as_mut().unwrap().ui(ui, &name);
+            } else if let Some(d) = self.docs.get_mut(self.active).filter(|d| d.csv.is_some()) {
+                if ui.button(format!("{} Ver como texto", ph::TEXT_ALIGN_LEFT)).clicked() {
+                    d.csv = None; // se suelta todo lo de la tabla
+                } else if d.csv.as_mut().unwrap().ui(ui, &mut d.text, &d.path, d.readonly.is_some()) {
+                    (d.dirty, d.changed) = (true, true);
+                }
             } else if let Some(j) = self.split.filter(|&j| j < self.docs.len()) {
                 // Editor dividido: el activo a la izquierda y otro (o el mismo) a la derecha.
                 let names: Vec<String> = self.docs.iter().map(|d| d.name()).collect();
@@ -1182,6 +1189,9 @@ impl eframe::App for App {
                 let is_md = d.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
                 if is_md {
                     ui.toggle_value(&mut d.preview, "Vista previa");
+                }
+                if csv_view::is_csv(&d.path) && ui.button(format!("{} Ver como tabla", ph::TABLE)).clicked() {
+                    d.csv = Some(Default::default());
                 }
                 let out = if is_md && d.preview {
                     ui.columns(2, |c| {

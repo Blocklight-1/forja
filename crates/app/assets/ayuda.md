@@ -56,6 +56,13 @@ Esta guía está en la columna de la derecha; a la izquierda tienes el índice. 
 - **Enlaces**: un clic en un enlace lleva a su página o abre la dirección en el navegador.
 - Lo dibuja PDFium (el motor de PDF de Chrome) en un proceso aparte que solo existe mientras hay un PDF abierto: al cerrar la pestaña se devuelve toda la memoria, y un PDF roto no puede cerrar Forja. Solo se guardan las páginas que se ven. Los PDF con contraseña aún no se abren.
 
+## CSV como tabla
+
+- Los `.csv` y `.tsv` se abren como **tabla**: la cabecera queda fija arriba y el número de línea a la izquierda. El separador se adivina (coma o punto y coma; tabulador en `.tsv`).
+- **Doble clic** en una celda para cambiarla; `Intro` o hacer clic fuera la apunta, `Esc` la deja como estaba. Queda sin guardar como cualquier cambio (`Ctrl+S`, `Ctrl+Z`).
+- Un clic en la cabecera **ordena la vista** por esa columna (números como números); otro, al revés; un tercero, como en el archivo. El archivo no cambia de orden.
+- **Ver como texto** / **Ver como tabla** cambia entre los dos modos. Límite: una fila por línea (una celda con saltos de línea dentro se ve partida).
+
 ## Visor web
 
 - Ver › Visor web (o la paleta) abre un panel a la derecha con una página de verdad (WebView2, el motor de Edge que trae Windows): el `.html` activo, o lo que escribas en su caja de dirección (`localhost:3000`, una dirección de internet o la ruta de un archivo).
