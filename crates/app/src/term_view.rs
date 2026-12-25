@@ -30,6 +30,26 @@ fn color(c: vt100::Color, fg: bool, dark: bool, default: Color32) -> Color32 {
     }
 }
 
+/// Un evento de ratón como lo espera un programa a pantalla completa (htop, vim, mc…): botón (0 izquierdo, 1 central,
+/// 2 derecho, +32 si se mueve, 64/65 rueda arriba/abajo), columna y fila desde 0.
+fn mouse_bytes(enc: vt100::MouseProtocolEncoding, button: u8, col: u16, row: u16, release: bool) -> String {
+    use vt100::MouseProtocolEncoding as E;
+    match enc {
+        E::Sgr => format!("\x1b[<{button};{};{}{}", col + 1, row + 1, if release { 'm' } else { 'M' }),
+        // Los antiguos no dicen qué botón se suelta (3).
+        // shortcut: el antiguo (X10) solo hasta la columna y fila 95, porque más allá son bytes sueltos que no caben en
+        // texto; casi todos los programas piden SGR. Si alguno lo necesita, mandar bytes en vez de texto.
+        enc => {
+            let b = if release { 3 } else { button };
+            let v = |n: u16| char::from_u32(32 + n as u32 + 1).unwrap_or(' ');
+            if enc == E::Default && (col > 94 || row > 94) {
+                return String::new();
+            }
+            format!("\x1b[M{}{}{}", char::from(32 + b), v(col), v(row))
+        }
+    }
+}
+
 /// Lo que manda una tecla al terminal; `None` si no le toca a él.
 fn key_bytes(key: Key, m: Modifiers, app_cursor: bool) -> Option<String> {
     let arrow = |c: char| {
@@ -97,10 +117,59 @@ pub(crate) fn terminal(ui: &mut egui::Ui, p: &mut Proc, id: egui::Id) -> (egui::
         (r, c)
     };
 
+    // Ratón para el programa, si lo ha pedido (htop, vim, mc…). Con Mayús, el ratón vuelve a ser de Forja
+    // (seleccionar para copiar), como en otros terminales.
+    let mode = p.vt.screen().mouse_protocol_mode();
+    if mode != vt100::MouseProtocolMode::None && !ui.input(|i| i.modifiers.shift) {
+        use vt100::MouseProtocolMode as M;
+        let enc = p.vt.screen().mouse_protocol_encoding();
+        let held_id = id.with("raton");
+        let mut held: Option<(u8, (u16, u16))> = ui.data(|d| d.get_temp(held_id)).flatten();
+        let mut out = String::new();
+        for e in ui.input(|i| i.events.clone()) {
+            match e {
+                Event::PointerButton { pos, button, pressed, .. } if rect.contains(pos) || !pressed && held.is_some() => {
+                    let b = match button {
+                        egui::PointerButton::Primary => 0,
+                        egui::PointerButton::Middle => 1,
+                        egui::PointerButton::Secondary => 2,
+                        _ => continue,
+                    };
+                    let (r, c) = cell_at(pos);
+                    if pressed || mode != M::Press {
+                        out.push_str(&mouse_bytes(enc, b, c.min(cols - 1), r, !pressed));
+                    }
+                    held = pressed.then_some((b, (r, c)));
+                }
+                Event::PointerMoved(pos) if rect.contains(pos) && (mode == M::AnyMotion || mode == M::ButtonMotion && held.is_some()) => {
+                    let at = cell_at(pos);
+                    if held.is_none_or(|h| h.1 != at) {
+                        out.push_str(&mouse_bytes(enc, held.map_or(3, |h| h.0) + 32, at.1.min(cols - 1), at.0, false));
+                        if let Some(h) = held.as_mut() {
+                            h.1 = at;
+                        }
+                    }
+                }
+                Event::MouseWheel { delta, .. } if resp.hovered() && delta.y != 0.0 => {
+                    if let Some(pos) = resp.hover_pos() {
+                        let (r, c) = cell_at(pos);
+                        out.push_str(&mouse_bytes(enc, if delta.y > 0.0 { 64 } else { 65 }, c.min(cols - 1), r, false));
+                    }
+                }
+                _ => {}
+            }
+        }
+        ui.data_mut(|d| d.insert_temp(held_id, held));
+        if !out.is_empty() {
+            p.send(&out);
+        }
+    }
+    let app_mouse = mode != vt100::MouseProtocolMode::None && !ui.input(|i| i.modifiers.shift);
+
     // Selección (arrastrando) para copiar; se guarda en la memoria de egui con el terminal.
     let sel_id = id.with("seleccion");
     let mut sel: Option<((u16, u16), (u16, u16))> = ui.data(|d| d.get_temp(sel_id));
-    if let (true, Some(pos)) = (resp.drag_started(), resp.interact_pointer_pos()) {
+    if let (true, Some(pos)) = (resp.drag_started() && !app_mouse, resp.interact_pointer_pos()) {
         let at = cell_at(pos);
         sel = Some((at, at));
     } else if let (true, Some(pos), Some(s)) = (resp.dragged(), resp.interact_pointer_pos(), sel.as_mut()) {
@@ -119,8 +188,8 @@ pub(crate) fn terminal(ui: &mut egui::Ui, p: &mut Proc, id: egui::Id) -> (egui::
         }
     }
 
-    // Rueda: historia.
-    if resp.hovered() {
+    // Rueda: historia (si el programa no quiere el ratón).
+    if resp.hovered() && !app_mouse {
         // La rueda llega suavizada en trozos: se acumula hasta completar filas.
         let acc_id = id.with("rueda");
         let acc = ui.data(|d| d.get_temp::<f32>(acc_id).unwrap_or(0.0)) + ui.input(|i| i.smooth_scroll_delta.y);
@@ -232,6 +301,13 @@ mod tests {
     #[test]
     fn keys_for_the_terminal() {
         assert_eq!(key_bytes(Key::C, Modifiers::CTRL, false).as_deref(), Some("\x03"));
+        use vt100::MouseProtocolEncoding as E;
+        assert_eq!(mouse_bytes(E::Sgr, 0, 4, 2, false), "\x1b[<0;5;3M");
+        assert_eq!(mouse_bytes(E::Sgr, 0, 4, 2, true), "\x1b[<0;5;3m");
+        assert_eq!(mouse_bytes(E::Default, 64, 0, 0, false), "\x1b[M`!!");
+        assert_eq!(mouse_bytes(E::Default, 2, 9, 1, true), "\x1b[M#*\"", "al soltar, botón 3");
+        assert_eq!(mouse_bytes(E::Default, 0, 300, 0, false), "", "fuera de lo que cabe en un byte");
+        assert_eq!(mouse_bytes(E::Utf8, 0, 300, 0, false).chars().nth(4), char::from_u32(333));
         assert_eq!(key_bytes(Key::ArrowUp, Modifiers::NONE, false).as_deref(), Some("\x1b[A"));
         assert_eq!(key_bytes(Key::ArrowUp, Modifiers::NONE, true).as_deref(), Some("\x1bOA"));
         assert_eq!(key_bytes(Key::Enter, Modifiers::NONE, false).as_deref(), Some("\r"));
