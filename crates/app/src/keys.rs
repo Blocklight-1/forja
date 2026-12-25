@@ -2,6 +2,124 @@
 
 use super::*;
 
+/// Órdenes con atajo configurable (Ajustes › Atajos): (id, nombre, atajo de serie). Los del propio editor (Ctrl+D,
+/// Ctrl+/, flechas…) son fijos.
+// shortcut: los del editor no se pueden cambiar; para eso, pasar `view::key_press` a esta misma tabla.
+pub(crate) const BINDINGS: &[(&str, &str, &str)] = &[
+    ("paleta", "Paleta de comandos", "Ctrl+Mayús+P"),
+    ("ir-archivo", "Ir a archivo", "Ctrl+P"),
+    ("ir-linea", "Ir a línea", "Ctrl+G"),
+    ("simbolos", "Ir a un símbolo del proyecto", "Ctrl+T"),
+    ("guardar", "Guardar", "Ctrl+S"),
+    ("cerrar", "Cerrar pestaña", "Ctrl+W"),
+    ("reabrir", "Reabrir la pestaña cerrada", "Ctrl+Mayús+T"),
+    ("nuevo", "Nuevo archivo", "Ctrl+N"),
+    ("abrir-archivo", "Abrir archivo", "Ctrl+O"),
+    ("abrir-carpeta", "Abrir carpeta", "Ctrl+Mayús+O"),
+    ("buscar", "Buscar en el archivo", "Ctrl+F"),
+    ("reemplazar", "Reemplazar en el archivo", "Ctrl+H"),
+    ("buscar-proyecto", "Buscar en el proyecto", "Ctrl+Mayús+F"),
+    ("completar", "Autocompletar", "Ctrl+Espacio"),
+    ("definicion", "Ir a definición", "F12"),
+    ("referencias", "Referencias", "Mayús+F12"),
+    ("renombrar", "Renombrar símbolo", "F2"),
+    ("formatear", "Formatear documento", "Mayús+Alt+F"),
+    ("arreglos", "Arreglos rápidos", "Ctrl+."),
+    ("ajuste", "Ajuste de línea", "Alt+Z"),
+    ("dividir", "Dividir el editor", "Ctrl+Mayús+D"),
+    ("lateral", "Mostrar u ocultar el lateral", "Ctrl+B"),
+    ("explorador", "Explorador", "Ctrl+Mayús+E"),
+    ("git", "Git", "Ctrl+Mayús+G"),
+    ("chat", "Chat", "Ctrl+L"),
+    ("terminal", "Terminal", "Ctrl+J"),
+    ("apariencia", "Ajustes de apariencia", "Ctrl+,"),
+    ("ayuda", "Guía de Forja", "F1"),
+    ("atras", "Atrás", "Alt+←"),
+    ("adelante", "Adelante", "Alt+→"),
+    ("zona-siguiente", "Zona siguiente", "F6"),
+    ("zona-anterior", "Zona anterior", "Mayús+F6"),
+    ("ir-editor", "Ir al editor", "Ctrl+1"),
+    ("ir-lateral", "Ir al lateral", "Ctrl+0"),
+];
+
+/// Nombre de una tecla como se escribe en los atajos (en castellano donde hace falta).
+fn key_name(k: egui::Key) -> String {
+    use egui::Key::*;
+    match k {
+        Space => "Espacio".into(),
+        ArrowLeft => "←".into(),
+        ArrowRight => "→".into(),
+        ArrowUp => "↑".into(),
+        ArrowDown => "↓".into(),
+        Comma => ",".into(),
+        Period => ".".into(),
+        Slash => "/".into(),
+        Backslash => "\\".into(),
+        Minus => "-".into(),
+        Plus => "+".into(),
+        Enter => "Intro".into(),
+        Escape => "Esc".into(),
+        Backspace => "Retroceso".into(),
+        Delete => "Supr".into(),
+        PageUp => "RePág".into(),
+        PageDown => "AvPág".into(),
+        Home => "Inicio".into(),
+        End => "Fin".into(),
+        Num0 | Num1 | Num2 | Num3 | Num4 | Num5 | Num6 | Num7 | Num8 | Num9 => k.name().trim_start_matches("Num").to_owned(),
+        k => k.name().to_owned(),
+    }
+}
+
+/// «Ctrl+Mayús+P» → atajo. `None` si está vacío o no se entiende.
+pub(crate) fn parse(s: &str) -> Option<egui::KeyboardShortcut> {
+    let mut m = egui::Modifiers::NONE;
+    // La última parte es la tecla («Ctrl++» no se usa; «Ctrl+,» sí).
+    let (mods, key) = s.rsplit_once('+').unwrap_or(("", s));
+    for p in mods.split('+').filter(|p| !p.is_empty()) {
+        match p {
+            "Ctrl" => m = m | egui::Modifiers::COMMAND,
+            "Mayús" => m = m | egui::Modifiers::SHIFT,
+            "Alt" => m = m | egui::Modifiers::ALT,
+            _ => return None,
+        }
+    }
+    let k = KEYS.iter().copied().find(|k| key_name(*k) == key)?;
+    Some(egui::KeyboardShortcut::new(m, k))
+}
+
+/// Atajo → «Ctrl+Mayús+P».
+pub(crate) fn format(k: egui::KeyboardShortcut) -> String {
+    let mut s = String::new();
+    for (on, name) in [(k.modifiers.command || k.modifiers.ctrl, "Ctrl+"), (k.modifiers.shift, "Mayús+"), (k.modifiers.alt, "Alt+")] {
+        if on {
+            s.push_str(name);
+        }
+    }
+    s + &key_name(k.logical_key)
+}
+
+/// Teclas que pueden ir en un atajo.
+pub(crate) const KEYS: &[egui::Key] = {
+    use egui::Key::*;
+    &[
+        A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z, Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9, F1, F2, F3, F4, F5, F6, F7, F8,
+        F9, F10, F11, F12, Space, ArrowLeft, ArrowRight, ArrowUp, ArrowDown, Comma, Period, Slash, Backslash, Minus, Plus, Enter, Backspace, Delete, PageUp, PageDown, Home, End,
+    ]
+};
+
+/// Etiqueta que se enseña junto a una orden en menús y paleta: si es un atajo de serie que el usuario cambió,
+/// el nuevo. Se rellena al cargar y al cambiar los ajustes.
+pub(crate) static LABELS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn label(default: &str) -> String {
+    LABELS.lock().unwrap().iter().find(|(d, _)| d == default).map_or_else(|| default.to_owned(), |(_, now)| now.clone())
+}
+
+/// Rehace `LABELS` con los atajos cambiados.
+pub(crate) fn refresh_labels(keys: &HashMap<String, String>) {
+    *LABELS.lock().unwrap() = BINDINGS.iter().filter_map(|(id, _, d)| Some((d.to_string(), keys.get(*id)?.clone()))).collect();
+}
+
 /// Si se ha pedido llevar el foco a `zone`, se lo da a `r` (su primer control). Suelta, para usarla mientras otro
 /// campo de la app está prestado.
 pub(crate) fn take_focus(req: &mut Option<Zone>, at: &mut Option<Zone>, zone: Zone, r: &egui::Response) {
@@ -14,12 +132,20 @@ pub(crate) fn take_focus(req: &mut Option<Zone>, at: &mut Option<Zone>, zone: Zo
 impl App {
     pub(crate) fn shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, KeyboardShortcut as K, Modifiers as M};
-        // Al consumir un atajo se quita también su letra como texto: con Alt, Windows la manda igualmente y el
-        // editor la escribiría (Mayús+Alt+F dejaba una «F»).
+        // Mientras se apunta un atajo nuevo en Ajustes › Atajos, las teclas son para eso.
+        if self.capturing.is_some() {
+            return;
+        }
         // Antes de que los atajos se coman sus teclas: Mayús+Alt+F no es «Alt sola».
         self.alt_tap(ctx);
+        // Al consumir un atajo se quita también su letra como texto: con Alt, Windows la manda igualmente y el
+        // editor la escribiría (Mayús+Alt+F dejaba una «F»). Los modificadores tienen que ser justo esos: sin
+        // Mayús no vale con Mayús (Ctrl+Mayús+L es del editor; Ctrl+L, del chat).
         let pressed = |k: K| {
             ctx.input_mut(|i| {
+                if (i.modifiers.shift && !k.modifiers.shift) || (i.modifiers.alt && !k.modifiers.alt) {
+                    return false;
+                }
                 let hit = i.consume_shortcut(&k);
                 if hit {
                     i.events.retain(|e| !matches!(e, egui::Event::Text(t) if t.eq_ignore_ascii_case(k.logical_key.name())));
@@ -27,10 +153,8 @@ impl App {
                 hit
             })
         };
-        // Con Mayús antes que sin ella: Ctrl+O también acepta Ctrl+Mayús+O.
+        // Fijos: pestañas siguiente y anterior, y los botones laterales del ratón.
         let cs = M::COMMAND | M::SHIFT;
-        if pressed(K::new(cs, Key::P)) { self.palette = Some(Palette::new(Mode::Commands, String::new())) }
-        // Teclado para todo: pestañas, zonas (F6) y la barra de menús con Alt.
         let n = self.docs.len();
         if pressed(K::new(cs, Key::Tab)) || pressed(K::new(M::COMMAND, Key::PageUp)) {
             if n > 0 {
@@ -44,46 +168,72 @@ impl App {
                 self.zone_req = Some(Zone::Editor);
             }
         }
-        // Atrás y adelante también con los botones laterales del ratón.
+        // Ctrl+\ como segundo atajo de dividir: en el teclado español la \ va con AltGr.
+        if pressed(K::new(M::COMMAND, Key::Backslash)) { self.exec(Cmd::Split) }
         let (mouse_back, mouse_fwd) = ctx.input(|i| (i.pointer.button_pressed(egui::PointerButton::Extra1), i.pointer.button_pressed(egui::PointerButton::Extra2)));
-        if pressed(K::new(M::ALT, Key::ArrowLeft)) || mouse_back { self.go(true) }
-        if pressed(K::new(M::ALT, Key::ArrowRight)) || mouse_fwd { self.go(false) }
-        if pressed(K::new(M::NONE, Key::F1)) { self.help(None) }
-        if pressed(K::new(M::SHIFT, Key::F6)) { self.cycle_zone(false) }
-        if pressed(K::new(M::NONE, Key::F6)) { self.cycle_zone(true) }
-        if pressed(K::new(M::ALT, Key::Z)) { self.exec(Cmd::Wrap) }
-        if pressed(K::new(cs, Key::T)) { self.reopen() }
-        if pressed(K::new(M::COMMAND, Key::T)) { self.palette = Some(Palette::new(Mode::Symbols, String::new())) }
-        if pressed(K::new(M::COMMAND, Key::Period)) { self.request(Req::Actions) }
-        if pressed(K::new(M::COMMAND, Key::Num1)) { self.zone_req = Some(Zone::Editor) }
-        if pressed(K::new(M::COMMAND, Key::Num0)) { (self.side_open, self.zone_req) = (true, Some(Zone::Side)) }
+        if mouse_back { self.go(true) }
+        if mouse_fwd { self.go(false) }
+        // Los configurables (Ajustes › Atajos), con más modificadores primero.
+        let mut list: Vec<(&str, K)> = BINDINGS.iter().filter_map(|(id, _, _)| Some((*id, parse(&self.key_of(id))?))).collect();
+        list.sort_by_key(|(_, k)| std::cmp::Reverse(k.modifiers.command as u8 + k.modifiers.shift as u8 + k.modifiers.alt as u8));
+        for (id, k) in list {
+            if pressed(k) {
+                self.run_binding(id);
+            }
+        }
+    }
 
-        if pressed(K::new(M::COMMAND, Key::G)) { self.palette = Some(Palette::new(Mode::Line, String::new())) }
-        if pressed(K::new(M::COMMAND, Key::F)) { self.exec(Cmd::Find(false)) }
-        if pressed(K::new(M::COMMAND, Key::H)) { self.exec(Cmd::Find(true)) }
-        // Ctrl+\ como VS Code, y Ctrl+Mayús+D porque en el teclado español la \ va con AltGr.
-        if pressed(K::new(M::COMMAND, Key::Backslash)) || pressed(K::new(cs, Key::D)) { self.exec(Cmd::Split) }
-        if pressed(K::new(M::SHIFT, Key::F12)) { self.exec(Cmd::References) }
-        if pressed(K::new(M::NONE, Key::F2)) { self.start_rename() }
-        if pressed(K::new(M::COMMAND, Key::P)) { self.exec(Cmd::GoToFile) }
-        if pressed(K::new(cs, Key::F)) { self.exec(Cmd::Show(Tab::Search)) }
-        if pressed(K::new(cs, Key::G)) { self.exec(Cmd::Show(Tab::Git)) }
-        if pressed(K::new(cs, Key::E)) { self.exec(Cmd::Show(Tab::Files)) }
-        if pressed(K::new(M::COMMAND, Key::B)) { self.exec(Cmd::Sidebar) }
-        if pressed(K::new(M::COMMAND, Key::Comma)) { self.exec(Cmd::Look) }
-        if pressed(K::new(cs, Key::O)) { self.open_folder_dialog() }
-        if pressed(K::new(M::COMMAND, Key::O)) { self.open_file_dialog() }
-        if pressed(K::new(M::COMMAND, Key::N)) { self.exec(Cmd::New(false)) }
-        if pressed(K::new(M::COMMAND, Key::S)) { self.save_active() }
-        if pressed(K::new(M::COMMAND, Key::W)) && !self.docs.is_empty() { self.close(self.active) }
-        if pressed(K::new(M::COMMAND, Key::Space)) { self.request(Req::Completion) }
-        if pressed(K::new(M::NONE, Key::F12)) { self.request(Req::Definition) }
-        if pressed(K::new(M::SHIFT | M::ALT, Key::F)) { self.request(Req::Format) }
-        // Ctrl+Mayús+L es del editor (todas las coincidencias): sin Mayús, el chat.
-        if !ctx.input(|i| i.modifiers.shift) && pressed(K::new(M::COMMAND, Key::L)) { self.chat.open = !self.chat.open }
-        if pressed(K::new(M::COMMAND, Key::J)) {
-            self.term_open = !self.term_open;
-            if self.term_open && self.procs.is_empty() { self.new_terminal() }
+    /// Atajo vigente de una orden: el que puso el usuario (vacío si lo quitó) o el de serie.
+    pub(crate) fn key_of(&self, id: &str) -> String {
+        self.settings.keys.get(id).cloned().unwrap_or_else(|| BINDINGS.iter().find(|b| b.0 == id).map_or(String::new(), |b| b.2.to_owned()))
+    }
+
+    fn run_binding(&mut self, id: &str) {
+        match id {
+            "paleta" => self.palette = Some(Palette::new(Mode::Commands, String::new())),
+            "ir-archivo" => self.exec(Cmd::GoToFile),
+            "ir-linea" => self.palette = Some(Palette::new(Mode::Line, String::new())),
+            "buscar" => self.exec(Cmd::Find(false)),
+            "reemplazar" => self.exec(Cmd::Find(true)),
+            "dividir" => self.exec(Cmd::Split),
+            "referencias" => self.exec(Cmd::References),
+            "renombrar" => self.start_rename(),
+            "buscar-proyecto" => self.exec(Cmd::Show(Tab::Search)),
+            "git" => self.exec(Cmd::Show(Tab::Git)),
+            "explorador" => self.exec(Cmd::Show(Tab::Files)),
+            "lateral" => self.exec(Cmd::Sidebar),
+            "apariencia" => self.exec(Cmd::Look),
+            "abrir-carpeta" => self.open_folder_dialog(),
+            "abrir-archivo" => self.open_file_dialog(),
+            "nuevo" => self.exec(Cmd::New(false)),
+            "guardar" => self.save_active(),
+            "cerrar" => {
+                if !self.docs.is_empty() {
+                    self.close(self.active)
+                }
+            }
+            "completar" => self.request(Req::Completion),
+            "definicion" => self.request(Req::Definition),
+            "formatear" => self.request(Req::Format),
+            "chat" => self.chat.open = !self.chat.open,
+            "terminal" => {
+                self.term_open = !self.term_open;
+                if self.term_open && self.procs.is_empty() {
+                    self.new_terminal()
+                }
+            }
+            "ajuste" => self.exec(Cmd::Wrap),
+            "reabrir" => self.reopen(),
+            "simbolos" => self.exec(Cmd::Symbols),
+            "arreglos" => self.exec(Cmd::QuickFix),
+            "ayuda" => self.help(None),
+            "atras" => self.go(true),
+            "adelante" => self.go(false),
+            "zona-siguiente" => self.cycle_zone(true),
+            "zona-anterior" => self.cycle_zone(false),
+            "ir-editor" => self.zone_req = Some(Zone::Editor),
+            "ir-lateral" => (self.side_open, self.zone_req) = (true, Some(Zone::Side)),
+            _ => {}
         }
     }
 
@@ -186,5 +336,19 @@ impl App {
 
     pub(crate) fn take_focus(&mut self, zone: Zone, r: &egui::Response) {
         take_focus(&mut self.zone_req, &mut self.zone, zone, r);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcuts_round_trip() {
+        for (_, _, d) in BINDINGS {
+            let k = parse(d).unwrap_or_else(|| panic!("no se entiende {d}"));
+            assert_eq!(&format(k), d);
+        }
+        assert!(parse("").is_none() && parse("Ctrl+Nada").is_none());
     }
 }

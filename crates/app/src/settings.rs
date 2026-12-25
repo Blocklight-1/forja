@@ -165,9 +165,13 @@ impl App {
             if ui.selectable_label(matches!(page, Page::Models(_)), "Modelos y API keys").clicked() && !matches!(page, Page::Models(_)) {
                 page = Page::Models(ModelsPage::default());
             }
+            if ui.selectable_label(matches!(page, Page::Keys), "Atajos").clicked() {
+                page = Page::Keys;
+            }
             if ui.selectable_label(matches!(page, Page::About), "Acerca de y licencias").clicked() {
                 page = Page::About;
             }
+            ui.add(egui::TextEdit::singleline(&mut self.settings_query).hint_text(format!("{} Buscar en Ajustes", ph::MAGNIFYING_GLASS)).desired_width(180.0));
             if ui.button("Cerrar").clicked() {
                 // Las fuentes de la vista previa dejan de hacer falta.
                 look::set_fonts(ui.ctx(), &self.settings.look, &self.settings.look);
@@ -175,8 +179,61 @@ impl App {
             }
         });
         ui.separator();
+        // Buscador: lo que coincide, con su página; un clic lleva a ella.
+        let q = self.settings_query.trim().to_lowercase();
+        if !q.is_empty() {
+            let mut go = None;
+            let found: Vec<_> = SEARCH.iter().filter(|(_, what)| what.to_lowercase().contains(&q)).collect();
+            if found.is_empty() {
+                ui.weak("Nada coincide en Ajustes.");
+            }
+            for (where_, what) in found {
+                if ui.add(egui::Button::selectable(false, format!("{where_}  ›  {what}"))).clicked() {
+                    go = Some(*where_);
+                }
+            }
+            if let Some(w) = go {
+                self.settings_query.clear();
+                page = match w {
+                    "General" => Page::General,
+                    "Extensiones" => Page::Extensions,
+                    "Modelos y API keys" => Page::Models(ModelsPage::default()),
+                    "Atajos" => Page::Keys,
+                    "Acerca de" => Page::About,
+                    _ => Page::Look(look::Page::new(&self.settings, ui.visuals().dark_mode, self.hl.extra_names())),
+                };
+            }
+            if self.settings_open {
+                self.page = Some(page);
+            }
+            return;
+        }
         match &mut page {
             Page::General => {
+                ui.strong("Editor");
+                let mut changed = false;
+                changed |= ui.checkbox(&mut self.settings.autosave, "Guardar automáticamente (un segundo después de dejar de escribir)").changed();
+                changed |= ui.checkbox(&mut self.settings.wrap, "Ajuste de línea: las líneas largas siguen debajo (Alt+Z)").changed();
+                if ui.checkbox(&mut self.settings.blame, "Autor de cada línea (git blame) al final de la línea del cursor").changed() {
+                    for d in &mut self.docs {
+                        d.blame = None;
+                    }
+                    changed = true;
+                }
+                ui.add_space(8.0);
+                ui.strong("Versiones");
+                if UPDATES_REPO.is_empty() {
+                    ui.add_enabled(false, egui::Checkbox::new(&mut self.settings.check_updates, "Avisar en la campana si hay una versión nueva"))
+                        .on_disabled_hover_text("Forja aún no publica versiones en ningún sitio");
+                } else {
+                    changed |= ui.checkbox(&mut self.settings.check_updates, "Avisar en la campana si hay una versión nueva (lo mira al abrir Forja)").changed();
+                }
+                if changed {
+                    if let Err(e) = self.settings.save() {
+                        self.toasts.error(format!("No se pudieron guardar los ajustes: {e}"));
+                    }
+                }
+                ui.add_space(8.0);
                 ui.strong("Avisos");
                 let names = [("binario", "Aviso al abrir un archivo binario"), ("editar-binario", "Aviso antes de editar un archivo binario")];
                 let mut unmute = None;
@@ -211,6 +268,7 @@ impl App {
                 }
             }
             Page::Models(m) => self.models_page(ui, m),
+            Page::Keys => self.keys_page(ui),
             Page::About => {
                 ui.heading(format!("Forja {}", env!("CARGO_PKG_VERSION")));
                 ui.label("Editor de código en Rust. Icono y diseño propios.");
@@ -230,5 +288,132 @@ impl App {
         if self.settings_open {
             self.page = Some(page);
         }
+    }
+
+    /// Ajustes › Atajos: cada orden con su atajo; un clic en él apunta el siguiente que se pulse.
+    fn keys_page(&mut self, ui: &mut egui::Ui) {
+        ui.weak("Pulsa un atajo para cambiarlo y luego la combinación nueva (Esc cancela, Retroceso lo quita). Los del propio editor (Ctrl+D, Ctrl+/, flechas…) son fijos.");
+        ui.add_space(6.0);
+        // Apuntando: la primera tecla con su combinación, sin contar los modificadores solos.
+        if let Some(id) = self.capturing.clone() {
+            let got = ui.input_mut(|i| {
+                let e = i.events.iter().find_map(|e| match e {
+                    egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
+                    _ => None,
+                });
+                i.events.clear();
+                e
+            });
+            match got {
+                Some((egui::Key::Escape, _)) => self.capturing = None,
+                Some((egui::Key::Backspace, m)) if m.is_none() => {
+                    self.settings.keys.insert(id, String::new());
+                    self.capturing = None;
+                }
+                Some((k, m)) if keys::KEYS.contains(&k) => {
+                    let combo = keys::format(egui::KeyboardShortcut::new(m, k));
+                    // Si ya lo usaba otra orden, se lo quita y avisa.
+                    if let Some((other, name, _)) = keys::BINDINGS.iter().find(|(o, ..)| *o != id && self.key_of(o) == combo) {
+                        self.settings.keys.insert(other.to_string(), String::new());
+                        self.toasts.add(format!("{combo} era de «{name}»: ahora esa orden no tiene atajo"));
+                    }
+                    self.settings.keys.insert(id, combo);
+                    self.capturing = None;
+                }
+                _ => {}
+            }
+            if self.capturing.is_none() {
+                keys::refresh_labels(&self.settings.keys);
+                if let Err(e) = self.settings.save() {
+                    self.toasts.error(format!("No se pudieron guardar los ajustes: {e}"));
+                }
+            }
+        }
+        let mut reset = None;
+        egui::Grid::new("atajos").num_columns(3).striped(true).spacing([16.0, 4.0]).show(ui, |ui| {
+            for (id, name, default) in keys::BINDINGS {
+                ui.label(*name);
+                let now = self.key_of(id);
+                let text = if self.capturing.as_deref() == Some(id) { "Pulsa el atajo…".to_owned() } else if now.is_empty() { "(sin atajo)".to_owned() } else { now.clone() };
+                if ui.add(egui::Button::new(egui::RichText::new(text).monospace())).on_hover_text("Cambiar").clicked() {
+                    self.capturing = Some(id.to_string());
+                }
+                if now != *default {
+                    if ui.small_button(format!("De serie: {default}")).clicked() {
+                        reset = Some(*id);
+                    }
+                } else {
+                    ui.label("");
+                }
+                ui.end_row();
+            }
+        });
+        if let Some(id) = reset {
+            self.settings.keys.remove(id);
+            keys::refresh_labels(&self.settings.keys);
+            if let Err(e) = self.settings.save() {
+                self.toasts.error(format!("No se pudieron guardar los ajustes: {e}"));
+            }
+        }
+    }
+}
+
+/// Lo que encuentra el buscador de Ajustes: (página, qué).
+const SEARCH: &[(&str, &str)] = &[
+    ("General", "Guardar automáticamente"),
+    ("General", "Ajuste de línea (líneas largas)"),
+    ("General", "Autor de cada línea (git blame)"),
+    ("General", "Avisar si hay una versión nueva"),
+    ("General", "Avisos de archivos binarios"),
+    ("Extensiones", "Instalar, activar y quitar extensiones"),
+    ("Extensiones", "Permisos de las extensiones (disco, red, procesos)"),
+    ("Apariencia", "Diseño (los de serie y los guardados)"),
+    ("Apariencia", "Modo claro u oscuro"),
+    ("Apariencia", "Colores del código (tema)"),
+    ("Apariencia", "Editar los colores del modo"),
+    ("Apariencia", "Interfaz: letra y tamaño"),
+    ("Apariencia", "Editor: letra, tamaño y alto de línea"),
+    ("Apariencia", "Números de línea"),
+    ("Apariencia", "Densidad"),
+    ("Apariencia", "Esquinas y bordes"),
+    ("Apariencia", "Paneles como tarjetas"),
+    ("Apariencia", "Barra lateral y barra de iconos vertical"),
+    ("Apariencia", "Barra de estado"),
+    ("Apariencia", "Posición del chat"),
+    ("Apariencia", "Animaciones"),
+    ("Modelos y API keys", "Proveedores de IA (Anthropic, OpenAI, Gemini, Mistral, Ollama…)"),
+    ("Modelos y API keys", "API key"),
+    ("Modelos y API keys", "Modelo por defecto del chat"),
+    ("Atajos", "Atajos de teclado: cambiar, quitar, de serie"),
+    ("Acerca de", "Versión de Forja"),
+    ("Acerca de", "Licencias de terceros"),
+];
+
+/// Repositorio de GitHub («usuario/nombre») donde se publican las versiones; vacío mientras no lo haya.
+pub(crate) const UPDATES_REPO: &str = "";
+
+/// `true` si la versión `latest` («v0.2.0» o «0.2.0») es más nueva que `current`.
+pub(crate) fn newer(latest: &str, current: &str) -> bool {
+    let nums = |v: &str| v.trim_start_matches('v').split('.').map(|n| n.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    nums(latest) > nums(current)
+}
+
+/// Última versión publicada (etiqueta de la última release de GitHub), si es más nueva que esta. En otro hilo.
+pub(crate) fn check_update() -> Option<String> {
+    let url = format!("https://api.github.com/repos/{UPDATES_REPO}/releases/latest");
+    let client = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(15)).user_agent("forja").build().ok()?;
+    let body = client.get(url).send().ok()?.error_for_status().ok()?.text().ok()?;
+    let v: serde_json::Value = serde_json::from_str(&body).ok()?;
+    let tag = v["tag_name"].as_str()?.to_owned();
+    newer(&tag, env!("CARGO_PKG_VERSION")).then_some(tag)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compares_versions() {
+        assert!(newer("v0.2.0", "0.1.0") && newer("0.1.10", "0.1.9") && !newer("0.1.0", "0.1.0") && !newer("v0.0.9", "0.1.0"));
     }
 }

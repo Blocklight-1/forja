@@ -233,7 +233,7 @@ impl App {
             commands
                 .into_iter()
                 .filter(|(n, ..)| q.split_whitespace().all(|w| n.to_lowercase().contains(w)))
-                .map(|(n, k, c)| (n, k.to_owned(), c))
+                .map(|(n, k, c)| (n, keys::label(k), c))
                 .collect()
         };
         if items.is_empty() {

@@ -249,6 +249,10 @@ pub struct Settings {
     pub autosave: bool,
     /// Autor de la línea del cursor (git blame), Ver › Autor de cada línea.
     pub blame: bool,
+    /// Atajos cambiados en Ajustes › Atajos: orden → atajo («» = sin atajo). Las demás, el de serie.
+    pub keys: std::collections::HashMap<String, String>,
+    /// Mirar al arrancar si hay una versión nueva de Forja (desactivado de serie).
+    pub check_updates: bool,
     pub look: Look,
     /// Diseños guardados por el usuario.
     pub mine: Vec<Look>,

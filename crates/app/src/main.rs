@@ -69,12 +69,23 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             let mut app = App { settings: Settings::load(), ..Default::default() };
             look::apply(&cc.egui_ctx, &app.settings);
+            keys::refresh_labels(&app.settings.keys);
             app.load_extensions();
             app.side_open = app.settings.look.explorer != Side::Hidden;
             app.chat.model = app.settings.default_model.as_deref().and_then(|m| m.split_once('/')).map(|(p, m)| (p.into(), m.into()));
             // El hilo de cada servidor LSP despierta la ventana cuando llega algo.
             let ctx = cc.egui_ctx.clone();
             app.lsp.wake = Arc::new(move || ctx.request_repaint());
+            // Versión nueva: una vez al arrancar, solo si se ha activado en Ajustes › General.
+            if app.settings.check_updates && !settings::UPDATES_REPO.is_empty() {
+                let (slot, wake) = (app.update.clone(), app.lsp.wake.clone());
+                std::thread::spawn(move || {
+                    if let Some(v) = settings::check_update() {
+                        *slot.lock().unwrap() = Some(v);
+                        wake();
+                    }
+                });
+            }
             // Con un archivo o carpeta en la orden, solo eso; si no, la carpeta y las pestañas de la última vez.
             // `--prueba-larga <segundos>`: la sesión de siempre y el ciclo de uso de soak.rs.
             let soak = std::env::args().nth(1).filter(|a| a == "--prueba-larga").and_then(|_| std::env::args().nth(2)?.parse::<f64>().ok());
@@ -197,6 +208,12 @@ struct App {
     conflicts: (PathBuf, u64, Vec<(usize, usize, usize)>),
     marks_job: Option<job::Job<(PathBuf, u64, Option<String>, Vec<(usize, usize, git::Mark)>)>>,
     blame_job: Option<job::Job<(PathBuf, Option<std::time::SystemTime>, git::Blame)>>,
+    /// Orden cuyo atajo se está apuntando en Ajustes › Atajos.
+    capturing: Option<String>,
+    /// Versión nueva encontrada al arrancar (si se pidió avisar).
+    update: Slot<String>,
+    /// Texto del buscador de Ajustes.
+    settings_query: String,
     /// Panel de consumo (Ver › Consumo).
     usage: usage::Usage,
     /// Prueba de uso largo en marcha (`--prueba-larga`).
@@ -254,6 +271,7 @@ enum Page {
     Extensions,
     Look(look::Page),
     Models(ModelsPage),
+    Keys,
     About,
 }
 
@@ -540,6 +558,9 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.soak(ctx);
+        if let Some(v) = self.update.lock().unwrap().take() {
+            self.toasts.add(format!("Hay una versión nueva de Forja: {v}. Está en github.com/{}/releases", settings::UPDATES_REPO));
+        }
         self.backups(ctx);
         self.git_poll();
         // Archivos o carpetas soltados en la ventana: una carpeta pasa a ser la abierta; los archivos, pestañas.
@@ -1221,7 +1242,7 @@ impl eframe::App for App {
 
 /// Entrada de menú con su icono y, a la derecha y atenuado, su atajo.
 fn item(ui: &mut egui::Ui, icon: &str, text: &str, keys: &str) -> bool {
-    let b = egui::Button::new(format!("{icon}  {text}")).shortcut_text(keys);
+    let b = egui::Button::new(format!("{icon}  {text}")).shortcut_text(keys::label(keys));
     ui.add(b).clicked()
 }
 
