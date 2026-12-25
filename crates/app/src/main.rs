@@ -186,6 +186,12 @@ struct App {
     /// Versión del texto activo y desde cuándo, para pedir las pistas en línea al dejar de escribir.
     hint_wait: (u64, f64),
     ws_symbols: (String, Vec<forja_lsp::WorkspaceSymbol>),
+    /// Marcas del margen frente al último commit y git blame, en otro hilo.
+    marks_wait: (u64, f64),
+    /// Conflictos de merge del archivo activo (archivo, versión del texto, conflictos).
+    conflicts: (PathBuf, u64, Vec<(usize, usize, usize)>),
+    marks_job: Option<job::Job<(PathBuf, u64, Option<String>, Vec<(usize, usize, git::Mark)>)>>,
+    blame_job: Option<job::Job<(PathBuf, Option<std::time::SystemTime>, git::Blame)>>,
     /// Pestañas cerradas, la última al final (Ctrl+Mayús+T).
     closed: Vec<PathBuf>,
     history: Option<(PathBuf, Result<Vec<git::Commit>, String>)>,
@@ -369,6 +375,7 @@ enum Cmd {
     /// Ir a un símbolo del proyecto: archivo y posición LSP.
     Symbol(PathBuf, u32, u32),
     Web,
+    Blame,
     Rename(String),
     References,
     Back(bool),
@@ -652,6 +659,8 @@ impl eframe::App for App {
                     if item(ui, ph::WARNING, "Mostrar/ocultar problemas", "") { self.problems = !self.problems }
                     if item(ui, ph::COLUMNS, "Dividir el editor", "Ctrl+Mayús+D") { self.exec(Cmd::Split) }
                     if item(ui, ph::GLOBE, "Visor web", "") { self.exec(Cmd::Web) }
+                    let blame = if self.settings.blame { "Autor de cada línea (git blame): sí" } else { "Autor de cada línea (git blame): no" };
+                    if item(ui, ph::USER, blame, "") { self.exec(Cmd::Blame) }
                     if item(ui, ph::TEXT_ALIGN_LEFT, if self.settings.wrap { "Quitar el ajuste de línea" } else { "Ajustar las líneas largas" }, "Alt+Z") { self.exec(Cmd::Wrap) }
                     ui.separator();
                     if item(ui, ph::PALETTE, "Apariencia", "Ctrl+,") { self.exec(Cmd::Look) }
@@ -773,6 +782,9 @@ impl eframe::App for App {
         }
         let path = self.docs.get(self.active).map(|d| d.path.clone());
         let diags = path.as_ref().and_then(|p| self.lsp.get(p).map(|s| s.diagnostics(p).to_vec())).unwrap_or_default();
+        let all = self.lsp.all_diagnostics();
+        let all_errors = all.iter().flat_map(|f| &f.1).filter(|d| d.severity == 1).count();
+        let all_warnings = all.iter().map(|f| f.1.len()).sum::<usize>() - all_errors;
         if look.status_bar {
             let errors = diags.iter().filter(|d| d.severity == 1).count();
             let status = path.as_ref().and_then(|p| self.lsp.status(p));
@@ -786,9 +798,10 @@ impl eframe::App for App {
                             goto = Some(Err(()));
                         }
                     }
-                    if path.is_some() {
+                    if path.is_some() || !all.is_empty() {
                         let label = format!("{} {errors}   {} {}", ph::X_CIRCLE, ph::WARNING, diags.len() - errors);
-                        ui.toggle_value(&mut self.problems, label).on_hover_text("Errores y avisos de este archivo");
+                        let tip = format!("Errores y avisos de este archivo. En todo el proyecto: {all_errors} errores y {all_warnings} avisos (un clic los muestra)");
+                        ui.toggle_value(&mut self.problems, label).on_hover_text(tip);
                         ui.weak(status.unwrap_or_else(|| "sin servidor de lenguaje para este archivo".into()));
                     }
                     // shortcut: sin barra de estado (diseño 2) no hay campana; los avisos salen igual en la esquina.
@@ -800,22 +813,29 @@ impl eframe::App for App {
                     });
                 });
                 if self.problems {
-                    egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
-                        for d in &diags {
-                            let text = format!("{}:{}  {}", d.start.0 + 1, d.start.1 + 1, d.message);
-                            if ui.selectable_label(false, egui::RichText::new(text).color(severity_color(d.severity))).clicked() {
-                                goto = Some(Ok(d.start));
+                    // Todo el proyecto, por archivo; el activo primero.
+                    let root = self.root.clone().unwrap_or_default();
+                    let mut files: Vec<&(PathBuf, Vec<forja_lsp::Diagnostic>)> = all.iter().collect();
+                    files.sort_by_key(|f| Some(&f.0) != path.as_ref());
+                    egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                        if files.is_empty() {
+                            ui.weak("Sin problemas en lo que han revisado los servidores de lenguaje.");
+                        }
+                        for (file, list) in files {
+                            let rel = file.strip_prefix(&root).unwrap_or(file).display().to_string();
+                            ui.label(egui::RichText::new(format!("{rel}  ({})", list.len())).strong());
+                            for d in list {
+                                let text = format!("    {}:{}  {}", d.start.0 + 1, d.start.1 + 1, d.message);
+                                if ui.selectable_label(false, egui::RichText::new(text).color(severity_color(d.severity))).clicked() {
+                                    goto = Some(Ok((file.clone(), d.start)));
+                                }
                             }
                         }
                     });
                 }
             });
             match goto {
-                Some(Ok(pos)) => {
-                    if let Some(d) = self.docs.get_mut(self.active) {
-                        d.goto = Some(from_lsp(&d.text.rope, pos));
-                    }
-                }
+                Some(Ok((file, pos))) => self.exec(Cmd::Symbol(file, pos.0, pos.1)),
                 Some(Err(())) => self.exec(Cmd::Show(Tab::Git)),
                 None => {}
             }
@@ -1062,6 +1082,7 @@ impl eframe::App for App {
                 (self.zone_req, self.zone) = (None, Some(Zone::Editor));
             }
             self.breadcrumb(ui);
+            self.conflict_bar(ui);
             let occ = self.docs.get(self.active).filter(|d| d.path == self.occ_path()).map_or(vec![], |_| self.occ.list.clone());
             let (marks, current) = self.find.as_ref().map_or((&[][..], None), |f| (&f.hits[..], f.hits.get(f.current).copied()));
             let marks = marks.to_vec();
@@ -1136,6 +1157,7 @@ impl eframe::App for App {
 
         self.hover_ui(ctx, hovered);
         self.assist(ctx, cursor_rect, typed);
+        self.git_lines(ctx);
         if !self.docs.is_empty() {
             self.logo = None; // la textura del logo solo hace falta en la bienvenida
         }

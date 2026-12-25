@@ -247,6 +247,8 @@ pub struct Settings {
     pub wrap: bool,
     /// Guardar solo un segundo después de dejar de escribir (Archivo › Guardar automáticamente).
     pub autosave: bool,
+    /// Autor de la línea del cursor (git blame), Ver › Autor de cada línea.
+    pub blame: bool,
     pub look: Look,
     /// Diseños guardados por el usuario.
     pub mine: Vec<Look>,

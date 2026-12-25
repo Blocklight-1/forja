@@ -46,6 +46,11 @@ pub(crate) struct Doc {
     /// Pistas en línea del servidor (línea, columna, texto), ordenadas, y la versión del texto de la que son.
     pub(crate) hints: Vec<(usize, usize, String)>,
     pub(crate) hints_ver: u64,
+    /// Texto en el último commit (`Some(None)`: no está en git) y marcas del margen frente a él, de esta versión.
+    pub(crate) git_base: Option<Option<String>>,
+    pub(crate) git_marks: (u64, Vec<(usize, usize, crate::git::Mark)>),
+    /// Autor de cada línea (git blame) del archivo en disco con esta fecha; solo con Ver › Autor de cada línea.
+    pub(crate) blame: Option<(Option<std::time::SystemTime>, crate::git::Blame)>,
 }
 
 pub(crate) fn mtime(path: &Path) -> Option<std::time::SystemTime> {
@@ -152,7 +157,7 @@ impl Doc {
     pub(crate) fn new(path: PathBuf, text: &str, disk: Disk, readonly: Option<Warn>) -> Doc {
         let mtime = mtime(&path);
         let text = Buffer::new(text);
-        Doc { path, text, readonly, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal: None, preview_text: None, changed: false, mtime, conflict: false, help: false, backup: None, seen: (0, 0.0), depths: vec![0], unit: 0, wrapped: None, image: None, pdf: None, hints: vec![], hints_ver: u64::MAX }
+        Doc { path, text, readonly, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal: None, preview_text: None, changed: false, mtime, conflict: false, help: false, backup: None, seen: (0, 0.0), depths: vec![0], unit: 0, wrapped: None, image: None, pdf: None, hints: vec![], hints_ver: u64::MAX, git_base: None, git_marks: (u64::MAX, vec![]), blame: None }
     }
 
     /// Cursor principal de la vista de la izquierda.

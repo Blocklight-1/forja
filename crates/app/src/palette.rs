@@ -66,6 +66,12 @@ impl App {
             Cmd::Help(section) => self.help(section),
             Cmd::References => self.request(Req::References),
             Cmd::Wrap => self.settings.wrap = !self.settings.wrap,
+            Cmd::Blame => {
+                self.settings.blame = !self.settings.blame;
+                for d in &mut self.docs {
+                    d.blame = None;
+                }
+            }
             Cmd::Move(from, to) => self.move_path(&from, &to),
             Cmd::QuickFix => self.request(Req::Actions),
             Cmd::Symbols => self.palette = Some(Palette::new(Mode::Symbols, String::new())),
@@ -111,6 +117,7 @@ impl App {
             (ph::COLUMNS, "Dividir el editor", "Ctrl+Mayús+D", Cmd::Split),
             (ph::TEXT_ALIGN_LEFT, "Ajuste de línea (activar o quitar)", "Alt+Z", Cmd::Wrap),
             (ph::GLOBE, "Visor web (el archivo .html activo o una dirección)", "", Cmd::Web),
+            (ph::USER, "Git: autor de cada línea (blame), activar o quitar", "", Cmd::Blame),
             (ph::CHAT_CIRCLE_DOTS, "Mostrar/ocultar chat", "Ctrl+L", Cmd::Chat),
             (ph::TERMINAL_WINDOW, "Mostrar/ocultar terminal", "Ctrl+J", Cmd::Terminal),
             (ph::PLUS, "Nueva terminal", "", Cmd::NewTerminal),

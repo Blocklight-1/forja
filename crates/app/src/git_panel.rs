@@ -46,6 +46,10 @@ impl App {
                     self.git.status = Some(st);
                 }
                 GitOut::Note(note, committed) => {
+                    // Puede haber cambiado el último commit (commit, otra rama): las marcas del margen se rehacen.
+                    for d in &mut self.docs {
+                        (d.git_base, d.git_marks.0, d.blame) = (None, u64::MAX, None);
+                    }
                     if committed {
                         self.toasts.add(format!("Commit hecho ({} archivos)", self.git.checked.len()));
                         self.git.msg.clear();
@@ -58,6 +62,48 @@ impl App {
                 GitOut::Diff(title, text) => self.git.diff = Some((title, text)),
                 GitOut::Log(path, log) => self.history = Some((path, log)),
             }
+        }
+    }
+
+    /// Marcas del margen del archivo activo (medio segundo después de escribir) y su git blame, en otro hilo.
+    pub(crate) fn git_lines(&mut self, ctx: &egui::Context) {
+        if let Some((path, v, base, marks)) = self.marks_job.as_ref().and_then(|j| j.take()) {
+            self.marks_job = None;
+            if let Some(d) = self.docs.iter_mut().find(|d| d.path == path) {
+                (d.git_base, d.git_marks) = (Some(base), (v, marks));
+            }
+        }
+        if let Some((path, key, b)) = self.blame_job.as_ref().and_then(|j| j.take()) {
+            self.blame_job = None;
+            if let Some(d) = self.docs.iter_mut().find(|d| d.path == path).filter(|_| self.settings.blame) {
+                d.blame = Some((key, b));
+            }
+        }
+        let Some(root) = self.root.clone() else { return };
+        let Some(d) = self.docs.get(self.active).filter(|d| !d.help && d.image.is_none() && d.pdf.is_none()) else { return };
+        let (path, version, now) = (d.path.clone(), d.text.version, ctx.input(|i| i.time));
+        if d.git_marks.0 != version && self.marks_job.is_none() && d.git_base != Some(None) {
+            if self.marks_wait.0 != version {
+                self.marks_wait = (version, now);
+            }
+            if now - self.marks_wait.1 >= 0.5 {
+                let (base, rope, wake) = (d.git_base.clone(), d.text.rope.clone(), self.lsp.wake.clone());
+                self.marks_job = Some(job::Job::spawn("marcas", wake, move |_| {
+                    let base = base.unwrap_or_else(|| git::head_text(&root, &path));
+                    let marks = base.as_ref().map(|b| git::line_marks(b, &rope.to_string())).unwrap_or_default();
+                    (path, version, base, marks)
+                }));
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(510));
+            }
+            return;
+        }
+        if self.settings.blame && !d.dirty && self.blame_job.is_none() && d.blame.as_ref().map(|b| b.0) != Some(d.mtime) {
+            let (root, path, key) = (self.root.clone().unwrap_or_default(), d.path.clone(), d.mtime);
+            self.blame_job = Some(job::Job::spawn("blame", self.lsp.wake.clone(), move |_| {
+                let b = git::blame(&root, &path).unwrap_or_default();
+                (path, key, b)
+            }));
         }
     }
 
@@ -258,26 +304,101 @@ impl App {
         }
     }
 
+    /// Diferencias en dos columnas: antes a la izquierda y después a la derecha, con lo borrado en rojo, lo
+    /// añadido en verde y las líneas cambiadas una frente a otra.
     pub(crate) fn diff_window(&mut self, ctx: &egui::Context) {
-        let Some((path, text)) = &self.git.diff else { return };
+        let Some((title, text)) = &self.git.diff else { return };
+        // shortcut: se vuelve a partir en cada frame mientras está abierta; si pesa con diferencias enormes, guardarlo.
+        let (head, rows) = git::side_by_side(text);
         let mut open = true;
-        let (add, del) = (egui::Color32::from_rgb(70, 150, 80), egui::Color32::from_rgb(200, 80, 70));
-        egui::Window::new(format!("Cambios: {path}")).open(&mut open).default_size([720.0, 480.0]).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
-            egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
-                for line in text.lines() {
-                    let t = egui::RichText::new(line).monospace();
-                    let t = match line.as_bytes().first() {
-                        Some(b'+') if !line.starts_with("+++") => t.color(add),
-                        Some(b'-') if !line.starts_with("---") => t.color(del),
-                        Some(b'@') => t.weak(),
-                        _ => t,
-                    };
-                    ui.add(egui::Label::new(t).wrap_mode(egui::TextWrapMode::Extend));
+        let (add, del) = (egui::Color32::from_rgba_unmultiplied(70, 150, 80, 40), egui::Color32::from_rgba_unmultiplied(200, 80, 70, 40));
+        egui::Window::new(format!("Cambios: {title}")).open(&mut open).default_size([960.0, 560.0]).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
+            for h in head.iter().filter(|h| !h.starts_with("diff --git") && !h.starts_with("index ") && !h.starts_with("---") && !h.starts_with("+++")) {
+                ui.weak(h);
+            }
+            if rows.is_empty() {
+                ui.weak("Sin cambios.");
+                return;
+            }
+            let font = egui::TextStyle::Monospace.resolve(ui.style());
+            let row_h = ui.fonts_mut(|f| f.row_height(&font)) + 2.0;
+            egui::ScrollArea::both().auto_shrink(false).show_rows(ui, row_h, rows.len(), |ui, range| {
+                let w = ui.available_width().max(600.0);
+                for r in &rows[range] {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, row_h), egui::Sense::hover());
+                    let half = w / 2.0;
+                    let changed = r.left.as_ref().map(|l| &l.1) != r.right.as_ref().map(|d| &d.1);
+                    for (k, side) in [&r.left, &r.right].into_iter().enumerate() {
+                        let x = rect.min.x + half * k as f32;
+                        let cell = egui::Rect::from_min_size(egui::pos2(x, rect.min.y), egui::vec2(half - 4.0, row_h));
+                        let Some((n, t)) = side else {
+                            if changed {
+                                ui.painter().rect_filled(cell, 0.0, ui.visuals().faint_bg_color);
+                            }
+                            continue;
+                        };
+                        if changed {
+                            ui.painter().rect_filled(cell, 0.0, if k == 0 { del } else { add });
+                        }
+                        let p = ui.painter_at(cell);
+                        p.text(egui::pos2(x + 4.0, rect.center().y), egui::Align2::LEFT_CENTER, format!("{n:>5}"), font.clone(), ui.visuals().weak_text_color());
+                        p.text(egui::pos2(x + 4.0 + 7.0 * font.size * 0.6, rect.center().y), egui::Align2::LEFT_CENTER, t, font.clone(), ui.visuals().text_color());
+                    }
                 }
             });
         });
         if !open {
             self.git.diff = None;
         }
+    }
+
+    /// Barra encima del editor si el archivo tiene conflictos de un merge: quedarse con lo de aquí, con lo que
+    /// llega o con los dos, en el conflicto del cursor (o el primero). Se deshace con Ctrl+Z.
+    pub(crate) fn conflict_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(d) = self.docs.get(self.active).filter(|d| !d.help && d.image.is_none() && d.pdf.is_none()) else { return };
+        if self.conflicts.0 != d.path || self.conflicts.1 != d.text.version {
+            let list = if forja_core::find_from(&d.text.rope, "<<<<<<<", 0).is_some() { git::conflicts(&d.text.rope.to_string()) } else { vec![] };
+            self.conflicts = (d.path.clone(), d.text.version, list);
+        }
+        let list = &self.conflicts.2;
+        if list.is_empty() {
+            return;
+        }
+        let line = d.text.rope.char_to_line(d.cursor());
+        let k = list.iter().position(|c| (c.0..=c.2).contains(&line)).unwrap_or(0);
+        let (a, m, z) = list[k];
+        let mut pick = None;
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("{} Conflicto {} de {}", ph::GIT_MERGE, k + 1, list.len())).strong());
+            if ui.button("Quedarse con lo de aquí").on_hover_text("Lo que había en esta rama (entre <<<<<<< y =======)").clicked() {
+                pick = Some(0);
+            }
+            if ui.button("Con lo que llega").on_hover_text("Lo de la otra rama (entre ======= y >>>>>>>)").clicked() {
+                pick = Some(1);
+            }
+            if ui.button("Con los dos").clicked() {
+                pick = Some(2);
+            }
+            if list.len() > 1 && parts::icon_button(ui, ph::CARET_DOWN, "Ir al siguiente conflicto").clicked() {
+                pick = Some(3);
+            }
+        });
+        let d = &mut self.docs[self.active];
+        let r = &d.text.rope;
+        let lines = |from: usize, to: usize| -> String { (from..to).map(|l| r.line(l).to_string()).collect() };
+        let text = match pick {
+            Some(0) => lines(a + 1, m),
+            Some(1) => lines(m + 1, z),
+            Some(2) => lines(a + 1, m) + &lines(m + 1, z),
+            Some(3) => {
+                let next = list[(k + 1) % list.len()].0;
+                d.goto = Some(r.line_to_char(next));
+                return;
+            }
+            _ => return,
+        };
+        let (from, to) = (r.line_to_char(a), r.line_to_char((z + 1).min(r.len_lines())));
+        d.text.replace(0, vec![(from, to, text)]);
+        (d.dirty, d.changed) = (true, true);
     }
 }

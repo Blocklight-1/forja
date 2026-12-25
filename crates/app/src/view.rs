@@ -218,6 +218,19 @@ fn lay(ui: &egui::Ui, d: &Doc, line: usize, font: &FontId, plain: Color32, lh: f
     Row { g: ui.fonts_mut(|f| f.layout_job(job)), c0, len: c1 - c0, cw }
 }
 
+/// «hace 3 días», «hace 2 meses»… de una diferencia en segundos.
+fn ago(secs: i64) -> String {
+    let (n, unit) = match secs.max(0) {
+        s if s < 3600 => (s / 60, "minuto"),
+        s if s < 86_400 => (s / 3600, "hora"),
+        s if s < 30 * 86_400 => (s / 86_400, "día"),
+        s if s < 365 * 86_400 => (s / (30 * 86_400), "mes"),
+        s => (s / (365 * 86_400), "año"),
+    };
+    let plural = if n == 1 { "" } else if unit == "mes" { "es" } else { "s" };
+    format!("hace {n} {unit}{plural}")
+}
+
 /// Letra de las pistas en línea: algo menor que la del código.
 fn hint_font(font: &FontId) -> FontId {
     FontId::new(font.size * 0.85, font.family.clone())
@@ -677,7 +690,36 @@ pub fn editor(
         if viewport.min.x > 0.0 {
             painter.vline(text_left, band.y_range(), vis.widgets.noninteractive.bg_stroke);
         }
+        let now_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs() as i64);
         for (line, y, folded) in margin {
+            // Cambios frente al último commit: barra verde (añadido) o azul (cambiado), triángulo rojo (borrado).
+            for &(start, n, mark) in d.git_marks.1.iter().filter(|m| (m.0..m.0 + m.1.max(1)).contains(&line)) {
+                let x = gx + num_w + 1.0;
+                match mark {
+                    crate::git::Mark::Deleted if start == line => {
+                        let t = [pos2(x, y - 3.0), pos2(x + 5.0, y), pos2(x, y + 3.0)];
+                        painter.add(egui::Shape::convex_polygon(t.to_vec(), Color32::from_rgb(200, 80, 70), Stroke::NONE));
+                    }
+                    crate::git::Mark::Deleted => {}
+                    m => {
+                        let c = if m == crate::git::Mark::Added { Color32::from_rgb(80, 160, 90) } else { Color32::from_rgb(70, 130, 200) };
+                        painter.rect_filled(Rect::from_min_size(pos2(x, y), vec2(3.0, lh)), 0.0, c);
+                    }
+                }
+                let _ = n;
+            }
+            // Autor de la línea del cursor (git blame), en gris al final de la línea.
+            if let (true, false, Some((_, b))) = (line == cur_line, d.dirty, &d.blame) {
+                let text = match b.get(line) {
+                    Some(Some((who, t, msg))) => format!("{who}, {}  ·  {msg}", ago(now_secs - t)),
+                    _ => "Sin commit todavía".to_owned(),
+                };
+                if !b.is_empty() {
+                    let g = lay(ui, d, line, &font, fg, lh, char_w, cols, None, None);
+                    let x = text_x + g.x(line_len(rope, line)) + char_w * 3.0;
+                    painter.text(pos2(x, y + lh * 0.5), Align2::LEFT_CENTER, text, hint_font(&font), weak.gamma_multiply(0.8));
+                }
+            }
             if opts.numbers {
                 let color = if line == cur_line { strong } else { weak };
                 let job = LayoutJob::simple_singleline((line + 1).to_string(), font.clone(), color);

@@ -845,6 +845,13 @@ impl Lsp {
     }
 
     /// Texto para la barra de estado: qué servidor atiende a este archivo y cómo está.
+    /// Errores y avisos de todos los archivos que han mandado los servidores en marcha (no solo los abiertos).
+    pub fn all_diagnostics(&self) -> Vec<(PathBuf, Vec<Diagnostic>)> {
+        let mut out: Vec<_> = self.servers.values().flatten().flat_map(|s| s.diagnostics.iter()).filter(|(_, d)| !d.is_empty()).map(|(p, d)| (p.clone(), d.clone())).collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
     pub fn status(&mut self, path: &Path) -> Option<String> {
         let (_, key) = self.key(path)?;
         let prog = split_args(&key.0).into_iter().next().unwrap_or_default();

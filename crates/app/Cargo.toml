@@ -27,6 +27,7 @@ rfd = "0.18.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
+similar = "3.3.0"
 # Extensiones con código: WebAssembly aislado; «validate» comprueba cada .wasm antes de ejecutarlo y «portable-dispatch» ejecuta en bucle (sin depender de llamadas en cola, que pueden desbordar la pila).
 wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "portable-dispatch"] }
 wry = { version = "0.58.2", default-features = false }
