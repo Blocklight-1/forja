@@ -1,4 +1,5 @@
-//! Visor de PDF: páginas seguidas con zoom, buscar, seleccionar y copiar texto, índice y enlaces. El trabajo lo
+//! Visor de PDF: páginas seguidas con zoom, buscar, seleccionar (también entre páginas) y copiar texto, índice,
+//! enlaces y contraseñas (abrir con ella, y ponerla o quitarla en una copia nueva). El trabajo lo
 //! hace el motor (pdf.rs) en un proceso aparte; aquí solo se guardan las texturas de las páginas que se ven.
 
 use super::*;
@@ -14,6 +15,8 @@ enum Msg {
     Opened(Opened),
     Page(usize, egui::ColorImage),
     Text(Text),
+    /// El PDF tiene contraseña; `true` si la que se dio no valía.
+    Password(bool),
     Error(String),
 }
 
@@ -38,8 +41,20 @@ pub(crate) struct PdfView {
     /// 1.0 = las páginas ocupan el ancho del panel.
     zoom: f32,
     goto: Option<usize>,
-    /// Selección: página y caracteres de un extremo y otro.
-    sel: Option<(usize, usize, usize)>,
+    /// Selección: (página, carácter) donde empezó y donde está ahora; puede abarcar varias páginas.
+    sel: Option<((usize, usize), (usize, usize))>,
+    dragging: bool,
+    path: PathBuf,
+    wake: Arc<dyn Fn() + Send + Sync>,
+    /// Pide la contraseña (`true`: la anterior no valía) y lo que se va escribiendo.
+    asking: Option<bool>,
+    typed: String,
+    /// La contraseña con la que se abrió: solo en memoria, mientras la pestaña está abierta.
+    password: Option<String>,
+    /// Ventanita de contraseña: nueva y repetida; el trabajo de la copia y su resultado.
+    lock: Option<(String, String)>,
+    rekey: Option<job::Job<Result<PathBuf, String>>>,
+    note: Option<Result<String, String>>,
     query: String,
     hits: Vec<(usize, usize, usize)>,
     hit: usize,
@@ -51,7 +66,7 @@ impl PdfView {
     pub(crate) fn open(path: &Path, wake: Arc<dyn Fn() + Send + Sync>) -> PdfView {
         let (tx, rx) = mpsc::channel();
         let (child, inp): (Arc<Mutex<Option<Child>>>, Slot<ChildStdin>) = Default::default();
-        let (c, i, file) = (child.clone(), inp.clone(), path.to_path_buf());
+        let (c, i, file, w2) = (child.clone(), inp.clone(), path.to_path_buf(), wake.clone());
         std::thread::spawn(move || {
             let send = |m: Msg| {
                 let _ = tx.send(m);
@@ -80,6 +95,7 @@ impl PdfView {
                         Msg::Page(u32_at(0), egui::ColorImage::from_rgba_unmultiplied([u32_at(4), u32_at(8)], &data[12..]))
                     }
                     b'T' => serde_json::from_slice(&data).map_or_else(|e| Msg::Error(e.to_string()), Msg::Text),
+                    b'W' => Msg::Password(data == b"1"),
                     _ => Msg::Error(String::from_utf8_lossy(&data).into_owned()),
                 });
             }
@@ -97,6 +113,15 @@ impl PdfView {
             zoom: 1.0,
             goto: None,
             sel: None,
+            dragging: false,
+            path: path.to_path_buf(),
+            wake: w2,
+            asking: None,
+            typed: String::new(),
+            password: None,
+            lock: None,
+            rekey: None,
+            note: None,
             query: String::new(),
             hits: vec![],
             hit: 0,
@@ -132,22 +157,103 @@ impl PdfView {
         self.hit = self.hit.min(self.hits.len().saturating_sub(1));
     }
 
+    /// Caracteres seleccionados de la página `p` (primero y último), si la selección la toca.
+    fn sel_in(&self, p: usize) -> Option<(usize, usize)> {
+        sel_range(self.sel?, p, self.texts.get(&p)?.chars.len())
+    }
+
     fn selected_text(&self) -> Option<String> {
-        let (p, a, b) = self.sel?;
-        let chars = &self.texts.get(&p)?.chars;
+        let (a, b) = self.sel?;
         let mut s = String::new();
-        let mut prev: Option<[f32; 4]> = None;
-        for (c, r) in chars.get(a.min(b)..=a.max(b).min(chars.len().saturating_sub(1)))? {
-            // Un carácter más abajo que el anterior empieza línea.
-            if prev.is_some_and(|q| r[1] > q[3] - 1.0) && !s.ends_with('\n') {
-                s.push('\n');
+        for p in a.0.min(b.0)..=a.0.max(b.0) {
+            let (Some((x, y)), Some(t)) = (self.sel_in(p), self.texts.get(&p)) else { continue };
+            if !s.is_empty() && !s.ends_with('\n') {
+                s.push('\n'); // otra página
             }
-            if *c != '\r' && *c != '\n' {
-                s.push(*c);
+            let mut prev: Option<[f32; 4]> = None;
+            for (c, r) in &t.chars[x..=y] {
+                // Un carácter más abajo que el anterior empieza línea.
+                if prev.is_some_and(|q| r[1] > q[3] - 1.0) && !s.ends_with('\n') {
+                    s.push('\n');
+                }
+                if *c != '\r' && *c != '\n' {
+                    s.push(*c);
+                }
+                prev = Some(*r);
             }
-            prev = Some(*r);
         }
         Some(s)
+    }
+
+    /// Copia del PDF al lado del original con la contraseña nueva (o sin ninguna, si `new` está vacía), en otro
+    /// proceso (`forja --pdf-clave`). El original no se toca.
+    fn start_rekey(&mut self, new: String) {
+        let stem = self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let out = self.path.with_file_name(format!("{stem} ({}).pdf", if new.is_empty() { "sin contraseña" } else { "protegido" }));
+        if out.exists() {
+            self.note = Some(Err(format!("Ya existe {}: bórralo o cámbialo de nombre antes", out.display())));
+            return;
+        }
+        let (input, old) = (self.path.clone(), self.password.clone().unwrap_or_default());
+        self.rekey = Some(job::Job::spawn("Creando la copia del PDF", self.wake.clone(), move |_| {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let mut child = Command::new(exe).arg("--pdf-clave").arg(&input).arg(&out).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+            let _ = writeln!(child.stdin.take().unwrap(), "{old}\n{new}");
+            let res = child.wait_with_output().map_err(|e| e.to_string())?;
+            if res.status.success() { Ok(out) } else { Err(String::from_utf8_lossy(&res.stderr).into_owned()) }
+        }));
+    }
+
+    /// Pedir la contraseña al abrir y la ventanita de ponerla o quitarla en una copia.
+    fn password_ui(&mut self, ui: &mut egui::Ui) {
+        if let Some(wrong) = self.asking {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.strong(format!("{} Este PDF tiene contraseña", ph::LOCK));
+                if wrong {
+                    ui.colored_label(ui.visuals().error_fg_color, "No es correcta. Prueba otra vez.");
+                }
+                ui.horizontal(|ui| {
+                    let r = ui.add(egui::TextEdit::singleline(&mut self.typed).password(true).hint_text("Contraseña").desired_width(220.0));
+                    r.request_focus();
+                    let go = ui.button("Abrir").clicked() || r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if go && !self.typed.is_empty() {
+                        let pw = std::mem::take(&mut self.typed);
+                        self.ask(format!("clave {pw}"));
+                        (self.password, self.asking) = (Some(pw), None);
+                    }
+                });
+                ui.weak("No se guarda: al cerrar la pestaña, se olvida.");
+            });
+        }
+        if let Some(j) = &self.rekey {
+            if let Some(r) = j.take() {
+                self.note = Some(r.map(|p| format!("Copia creada: {}", p.display())));
+                self.rekey = None;
+            }
+        }
+        let Some((new, again)) = &mut self.lock else { return };
+        let mut action = None;
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.label("Se crea una copia al lado; el original no se toca.");
+            if self.password.is_some() && ui.button(format!("{} Guardar una copia sin contraseña", ph::LOCK_OPEN)).clicked() {
+                action = Some(String::new());
+            }
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(new).password(true).hint_text("Contraseña nueva").desired_width(160.0));
+                ui.add(egui::TextEdit::singleline(again).password(true).hint_text("Repítela").desired_width(160.0));
+                let ok = !new.is_empty() && new == again;
+                if ui.add_enabled(ok, egui::Button::new(format!("{} Crear copia protegida", ph::LOCK))).clicked() {
+                    action = Some(new.clone());
+                }
+            });
+            if !new.is_empty() && !again.is_empty() && new != again {
+                ui.colored_label(ui.visuals().warn_fg_color, "No coinciden.");
+            }
+        });
+        if let Some(pw) = action {
+            self.lock = None;
+            self.start_rekey(pw);
+        }
     }
 
     pub(crate) fn ui(&mut self, ui: &mut egui::Ui) {
@@ -163,8 +269,19 @@ impl PdfView {
                     self.texts.insert(t.page, t);
                     self.find();
                 }
+                Msg::Password(wrong) => (self.asking, self.password) = (Some(wrong), None),
                 Msg::Error(e) => self.error = Some(e),
             }
+        }
+        self.password_ui(ui);
+        if let Some(j) = &self.rekey {
+            j.ui(ui);
+        }
+        if let Some(n) = &self.note {
+            match n {
+                Ok(t) => ui.weak(t),
+                Err(e) => ui.colored_label(ui.visuals().error_fg_color, e),
+            };
         }
         if let Some(e) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, e);
@@ -173,7 +290,9 @@ impl PdfView {
             }
         }
         let Some(n) = self.doc.as_ref().map(|d| d.pages.len()) else {
-            ui.weak("Abriendo el PDF…");
+            if self.asking.is_none() {
+                ui.weak("Abriendo el PDF…");
+            }
             return;
         };
         let has_outline = self.doc.as_ref().is_some_and(|d| !d.outline.is_empty());
@@ -185,6 +304,11 @@ impl PdfView {
             }
             ui.weak(format!("Página {} de {n}", self.page_now + 1));
             ui.separator();
+            let tip = if self.password.is_some() { "Quitar o cambiar la contraseña, en una copia" } else { "Poner contraseña, en una copia" };
+            if ui.selectable_label(self.lock.is_some(), if self.password.is_some() { ph::LOCK } else { ph::LOCK_OPEN }).on_hover_text(tip).clicked() {
+                self.lock = if self.lock.is_some() { None } else { Some(Default::default()) };
+                self.note = None;
+            }
             if parts::icon_button(ui, ph::MAGNIFYING_GLASS_MINUS, "Alejar (Ctrl+rueda)").clicked() {
                 self.zoom = (self.zoom * 0.8).max(0.2);
             }
@@ -302,13 +426,27 @@ impl PdfView {
                         painter.rect_filled(to_screen(r), 1.0, if current { hit_fill.gamma_multiply(2.5) } else { hit_fill });
                     }
                 }
-                if let Some((_, a, b)) = self.sel.filter(|s| s.0 == i) {
-                    for (_, r) in text.chars.iter().take(a.max(b) + 1).skip(a.min(b)) {
+                if let Some((a, b)) = self.sel_in(i) {
+                    for (_, r) in &text.chars[a..=b] {
                         painter.rect_filled(to_screen(r), 0.0, sel_fill);
                     }
                 }
                 // Ratón: enlaces con un clic, texto arrastrando.
                 let resp = ui.interact(page, ui.scope_id().with(("pdf", i)), egui::Sense::click_and_drag());
+                let near_at = |pos: egui::Pos2| {
+                    let pt = (pos - page.min) / s;
+                    let d = |r: &[f32; 4]| (pt.x - pt.x.clamp(r[0], r[2])).abs() * 0.2 + (pt.y - pt.y.clamp(r[1], r[3])).abs();
+                    (0..text.chars.len()).min_by(|&a, &b| d(&text.chars[a].1).total_cmp(&d(&text.chars[b].1)))
+                };
+                // Arrastrando desde otra página: el extremo sigue al ratón por la página en la que está (y el hueco
+                // de encima cuenta como su principio).
+                if let (true, Some(p)) = (self.dragging, ui.input(|i| i.pointer.hover_pos())) {
+                    if p.y >= page.min.y - GAP && p.y <= page.max.y {
+                        if let (Some(sel), Some(c)) = (self.sel.as_mut(), near_at(p.max(page.min))) {
+                            sel.1 = (i, c);
+                        }
+                    }
+                }
                 let Some(pos) = resp.interact_pointer_pos().or(resp.hover_pos()) else { continue };
                 let pt = (pos - page.min) / s;
                 let link = text.links.iter().find(|l| pt.x >= l.0[0] && pt.x <= l.0[2] && pt.y >= l.0[1] && pt.y <= l.0[3]);
@@ -320,10 +458,6 @@ impl PdfView {
                 } else if !text.chars.is_empty() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
                 }
-                let near = || {
-                    let d = |r: &[f32; 4]| (pt.x - pt.x.clamp(r[0], r[2])).abs() * 0.2 + (pt.y - pt.y.clamp(r[1], r[3])).abs();
-                    (0..text.chars.len()).min_by(|&a, &b| d(&text.chars[a].1).total_cmp(&d(&text.chars[b].1)))
-                };
                 if resp.clicked() {
                     self.sel = None;
                     match link {
@@ -332,12 +466,12 @@ impl PdfView {
                         _ => {}
                     }
                 } else if resp.drag_started() {
-                    self.sel = near().map(|c| (i, c, c));
-                } else if resp.dragged() {
-                    if let (Some((p, a, _)), Some(c)) = (self.sel, near()) {
-                        self.sel = (p == i).then_some((i, a, c));
-                    }
+                    self.sel = near_at(pos).map(|c| ((i, c), (i, c)));
+                    self.dragging = true;
                 }
+            }
+            if !ui.input(|i| i.pointer.primary_down()) {
+                self.dragging = false;
             }
             // Solo se guardan las páginas que se ven.
             self.tex.retain(|i, _| visible.contains(i));
@@ -345,6 +479,29 @@ impl PdfView {
                 self.page_now = (*first..=*visible.iter().max().unwrap()).find(|&i| rect.min.y + tops[i] + pages[i][1] * scale[i] / 2.0 >= rect.min.y + vp.min.y).unwrap_or(*first);
             }
         });
+    }
+}
+
+/// Tramo (primer y último carácter) de la página `p`, de `len` caracteres, dentro de una selección que va de un
+/// (página, carácter) a otro en cualquier sentido.
+fn sel_range((a, b): ((usize, usize), (usize, usize)), p: usize, len: usize) -> Option<(usize, usize)> {
+    let (start, end) = (a.min(b), a.max(b));
+    if p < start.0 || p > end.0 || len == 0 {
+        return None;
+    }
+    Some((if p == start.0 { start.1.min(len - 1) } else { 0 }, if p == end.0 { end.1.min(len - 1) } else { len - 1 }))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn selection_across_pages() {
+        let sel = ((3, 5), (1, 2)); // arrastrada hacia arriba
+        assert_eq!(super::sel_range(sel, 1, 10), Some((2, 9)));
+        assert_eq!(super::sel_range(sel, 2, 10), Some((0, 9)), "una página entera en medio");
+        assert_eq!(super::sel_range(sel, 3, 4), Some((0, 3)));
+        assert_eq!(super::sel_range(sel, 0, 10), None);
+        assert_eq!(super::sel_range(((0, 4), (0, 1)), 0, 10), Some((1, 4)));
     }
 }
 

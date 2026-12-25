@@ -51,10 +51,11 @@ Esta guía está en la columna de la derecha; a la izquierda tienes el índice. 
 ## PDF
 
 - Los `.pdf` se abren en un visor: las páginas seguidas, de arriba abajo. Arriba, la página en la que estás, el zoom (lupas, `Ctrl+rueda`; el porcentaje vuelve al ancho del panel) y una caja para **buscar**: se marcan todas las apariciones e Intro o las flechas van de una a otra.
-- **Seleccionar y copiar**: arrastra sobre el texto de una página y `Ctrl+C`.
+- **Seleccionar y copiar**: arrastra sobre el texto y `Ctrl+C`. La selección puede seguir por las páginas siguientes o anteriores.
 - **Índice**: el botón de la lista (si el PDF tiene índice) lo muestra a la izquierda; un clic lleva a esa parte.
 - **Enlaces**: un clic en un enlace lleva a su página o abre la dirección en el navegador.
-- Lo dibuja PDFium (el motor de PDF de Chrome) en un proceso aparte que solo existe mientras hay un PDF abierto: al cerrar la pestaña se devuelve toda la memoria, y un PDF roto no puede cerrar Forja. Solo se guardan las páginas que se ven. Los PDF con contraseña aún no se abren.
+- Lo dibuja PDFium (el motor de PDF de Chrome) en un proceso aparte que solo existe mientras hay un PDF abierto: al cerrar la pestaña se devuelve toda la memoria, y un PDF roto no puede cerrar Forja. Solo se guardan las páginas que se ven.
+- **Contraseñas**: si el PDF tiene contraseña, Forja la pide al abrirlo (no se guarda: al cerrar la pestaña se olvida). El candado de la barra crea una **copia** al lado con contraseña («nombre (protegido).pdf», cifrado AES-256) o, si se abrió con ella, sin contraseña («nombre (sin contraseña).pdf»). El original no se toca. Esto lo hace lopdf, también en un proceso aparte.
 
 ## CSV como tabla
 
