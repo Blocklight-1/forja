@@ -202,6 +202,8 @@ El prompt para hacerlo está en `PROMPT_HITO_14.md`. Orden, de lo más usado a d
 10. **Visor hexadecimal** para binarios (en vez del aviso «es binario»): posición, bytes y texto; ir a una posición y buscar; abre archivos enormes sin cargarlos enteros. Se puede **editar**, con un aviso claro y cuidado de que es arriesgado; antes de guardar el primer cambio, Forja guarda el original en su carpeta de copias y dice dónde. Esa copia se puede desactivar en Ajustes, con otro aviso muy claro al desactivarla.
 11. **Cuenta de GitHub**: iniciar sesión pegando un **token personal** (Forja explica dónde crearlo; se guarda en el Administrador de credenciales), «Publicar en GitHub» (crea el repositorio, añade el remoto y hace push) y clonar uno de tus repositorios de una lista. El flujo con código (github.com/login/device), más adelante.
 
+PDF con contraseña (decidido en entrevista el 26-12-2026): PDFium abre con contraseña pero no sabe cifrar, así que poner y quitar la contraseña en una copia va con **lopdf 0.48** (MIT, sin sus funciones de serie; cifra con AES-256, «V5»), en un proceso aparte (`forja --pdf-clave`) como el motor. Descarga aprobada.
+
 Linux: sigue «en cuenta», sin compilarlo allí.
 
 Propuesto y no aceptado: bloquear los servidores de lenguaje en modo restringido. Siguen funcionando, aunque algunos ejecutan código del proyecto al abrirlo.

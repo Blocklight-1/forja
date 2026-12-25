@@ -204,7 +204,7 @@ impl PdfView {
         }));
     }
 
-    /// Pedir la contraseña al abrir y la ventanita de ponerla o quitarla en una copia.
+    /// Pedir la contraseña al abrir.
     fn password_ui(&mut self, ui: &mut egui::Ui) {
         if let Some(wrong) = self.asking {
             egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -214,8 +214,10 @@ impl PdfView {
                 }
                 ui.horizontal(|ui| {
                     let r = ui.add(egui::TextEdit::singleline(&mut self.typed).password(true).hint_text("Contraseña").desired_width(220.0));
-                    r.request_focus();
-                    let go = ui.button("Abrir").clicked() || r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if ui.memory(|m| m.focused().is_none()) {
+                        r.request_focus();
+                    }
+                    let go = ui.button("Abrir").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if go && !self.typed.is_empty() {
                         let pw = std::mem::take(&mut self.typed);
                         self.ask(format!("clave {pw}"));
@@ -225,11 +227,22 @@ impl PdfView {
                 ui.weak("No se guarda: al cerrar la pestaña, se olvida.");
             });
         }
+    }
+
+    /// El cuadro del candado: poner o quitar la contraseña en una copia, y cómo fue.
+    fn lock_ui(&mut self, ui: &mut egui::Ui) {
         if let Some(j) = &self.rekey {
+            j.ui(ui);
             if let Some(r) = j.take() {
                 self.note = Some(r.map(|p| format!("Copia creada: {}", p.display())));
                 self.rekey = None;
             }
+        }
+        if let Some(n) = &self.note {
+            match n {
+                Ok(t) => ui.weak(t),
+                Err(e) => ui.colored_label(ui.visuals().error_fg_color, e),
+            };
         }
         let Some((new, again)) = &mut self.lock else { return };
         let mut action = None;
@@ -274,15 +287,6 @@ impl PdfView {
             }
         }
         self.password_ui(ui);
-        if let Some(j) = &self.rekey {
-            j.ui(ui);
-        }
-        if let Some(n) = &self.note {
-            match n {
-                Ok(t) => ui.weak(t),
-                Err(e) => ui.colored_label(ui.visuals().error_fg_color, e),
-            };
-        }
         if let Some(e) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, e);
             if self.doc.is_none() {
@@ -345,6 +349,8 @@ impl PdfView {
                 }
             }
         });
+
+        self.lock_ui(ui);
 
         if self.outline && has_outline {
             egui::Panel::left(ui.scope_id().with("indice")).resizable(true).default_size(220.0).show(ui, |ui| {
