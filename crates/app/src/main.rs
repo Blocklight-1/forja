@@ -645,6 +645,8 @@ impl eframe::App for App {
                 // que repetir su código. Pegar pide el portapapeles a la ventana y llega en el próximo frame.
                 let mut keys: Option<egui::Event> = None;
                 let key = |k, m| Some(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: m });
+                // Los del editor, con el atajo que tengan ahora (Ajustes › Atajos).
+                let ed = |id: &str| keys::EDITOR_KEYS.lock().unwrap().iter().find(|e| e.0 == id).and_then(|(_, k)| key(k.logical_key, k.modifiers));
                 use egui::{Key as Kk, Modifiers as Mm};
                 let editar = ui.menu_button("Editar", |ui| {
                     if item(ui, ph::ARROW_COUNTER_CLOCKWISE, "Deshacer", "Ctrl+Z") { keys = key(Kk::Z, Mm::COMMAND) }
@@ -659,20 +661,20 @@ impl eframe::App for App {
                     ui.separator();
                     if item(ui, ph::MAGNIFYING_GLASS, "Buscar en el archivo", "Ctrl+F") { self.exec(Cmd::Find(false)) }
                     if item(ui, ph::SWAP, "Reemplazar en el archivo", "Ctrl+H") { self.exec(Cmd::Find(true)) }
-                    if item(ui, ph::HASH, "Comentar o descomentar", "Ctrl+/") { keys = key(Kk::Slash, Mm::COMMAND) }
+                    if item(ui, ph::HASH, "Comentar o descomentar", "Ctrl+/") { keys = ed("comentar") }
                     if item(ui, ph::FOLDER_SIMPLE, "Buscar y reemplazar en el proyecto", "Ctrl+Mayús+F") { self.exec(Cmd::Show(Tab::Search)) }
                 });
                 let seleccion = ui.menu_button("Selección", |ui| {
                     if item(ui, ph::SELECTION_ALL, "Seleccionar todo", "Ctrl+A") { keys = key(Kk::A, Mm::COMMAND) }
-                    if item(ui, ph::SELECTION_PLUS, "Añadir la siguiente coincidencia", "Ctrl+D") { keys = key(Kk::D, Mm::COMMAND) }
-                    if item(ui, ph::LIST_CHECKS, "Todas las coincidencias", "Ctrl+Mayús+L") { keys = key(Kk::L, Mm::COMMAND | Mm::SHIFT) }
-                    if item(ui, ph::ARROW_LINE_UP, "Añadir cursor arriba", "Ctrl+Alt+↑") { keys = key(Kk::ArrowUp, Mm::COMMAND | Mm::ALT) }
-                    if item(ui, ph::ARROW_LINE_DOWN, "Añadir cursor abajo", "Ctrl+Alt+↓") { keys = key(Kk::ArrowDown, Mm::COMMAND | Mm::ALT) }
+                    if item(ui, ph::SELECTION_PLUS, "Añadir la siguiente coincidencia", "Ctrl+D") { keys = ed("sig-coincidencia") }
+                    if item(ui, ph::LIST_CHECKS, "Todas las coincidencias", "Ctrl+Mayús+L") { keys = ed("todas-coincidencias") }
+                    if item(ui, ph::ARROW_LINE_UP, "Añadir cursor arriba", "Ctrl+Alt+↑") { keys = ed("cursor-arriba") }
+                    if item(ui, ph::ARROW_LINE_DOWN, "Añadir cursor abajo", "Ctrl+Alt+↓") { keys = ed("cursor-abajo") }
                     if item(ui, ph::CURSOR_TEXT, "Un solo cursor", "Esc") { keys = key(Kk::Escape, Mm::NONE) }
                     ui.separator();
-                    if item(ui, ph::ARROW_UP, "Subir líneas", "Alt+↑") { keys = key(Kk::ArrowUp, Mm::ALT) }
-                    if item(ui, ph::ARROW_DOWN, "Bajar líneas", "Alt+↓") { keys = key(Kk::ArrowDown, Mm::ALT) }
-                    if item(ui, ph::COPY_SIMPLE, "Duplicar líneas", "Mayús+Alt+↓") { keys = key(Kk::ArrowDown, Mm::ALT | Mm::SHIFT) }
+                    if item(ui, ph::ARROW_UP, "Subir líneas", "Alt+↑") { keys = ed("subir-lineas") }
+                    if item(ui, ph::ARROW_DOWN, "Bajar líneas", "Alt+↓") { keys = ed("bajar-lineas") }
+                    if item(ui, ph::COPY_SIMPLE, "Duplicar líneas", "Mayús+Alt+↓") { keys = ed("duplicar-lineas") }
                 });
                 if let Some(e) = keys {
                     ui.input_mut(|i| i.events.push(e));

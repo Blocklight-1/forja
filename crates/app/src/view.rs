@@ -242,33 +242,44 @@ fn hint_width(ui: &egui::Ui, hint: &str, font: &FontId) -> f32 {
 }
 
 /// Teclas del editor. `true` si cambió el texto o algún cursor.
-fn key_press(b: &mut Buffer, v: usize, key: Key, m: Modifiers, page: isize, ro: bool, comment: (&str, &str)) -> bool {
+/// `wrap`: columnas de cada fila con el ajuste de línea (↑↓ van entonces por filas).
+#[allow(clippy::too_many_arguments)]
+fn key_press(b: &mut Buffer, v: usize, key: Key, m: Modifiers, page: isize, ro: bool, comment: (&str, &str), wrap: Option<usize>) -> bool {
     let (ctrl, shift, alt) = (m.command, m.shift, m.alt);
-    // Solo lectura: se puede mover el cursor y seleccionar, nada más.
-    let edits = matches!(key, Key::Backspace | Key::Delete | Key::Enter | Key::Tab | Key::Z | Key::Y | Key::Slash)
-        || alt && !ctrl && matches!(key, Key::ArrowUp | Key::ArrowDown);
-    if ro && edits {
+    // Los del editor configurables (Ajustes › Atajos).
+    if let Some(id) = crate::keys::editor_action(key, m) {
+        // Solo lectura: se puede mover el cursor y seleccionar, nada más.
+        if ro && matches!(id, "comentar" | "subir-lineas" | "bajar-lineas" | "duplicar-lineas") {
+            return false;
+        }
+        match id {
+            "sig-coincidencia" => return b.add_next(v).is_some(),
+            "todas-coincidencias" => return b.select_all_matches(v),
+            "comentar" => { b.toggle_comment(v, comment); }
+            "subir-lineas" => { b.move_lines(v, true); }
+            "bajar-lineas" => { b.move_lines(v, false); }
+            "duplicar-lineas" => { b.duplicate_lines(v); }
+            "cursor-arriba" => { b.add_cursor_vertical(v, false); }
+            "cursor-abajo" => { b.add_cursor_vertical(v, true); }
+            _ => return false,
+        }
+        return true;
+    }
+    if ro && matches!(key, Key::Backspace | Key::Delete | Key::Enter | Key::Tab | Key::Z | Key::Y) {
         return false;
     }
+    let vert = |b: &mut Buffer, n: isize| match wrap {
+        Some(w) => b.vertical_rows(v, shift, n, w),
+        None => b.vertical(v, shift, n),
+    };
     match key {
         Key::ArrowLeft => b.left(v, shift, ctrl),
         Key::ArrowRight => b.right(v, shift, ctrl),
-        Key::ArrowUp | Key::ArrowDown => {
-            let down = key == Key::ArrowDown;
-            if ctrl && alt {
-                b.add_cursor_vertical(v, down);
-            } else if alt && shift && down {
-                b.duplicate_lines(v);
-            } else if alt && !shift {
-                b.move_lines(v, !down);
-            } else if ctrl || alt {
-                return false;
-            } else {
-                b.vertical(v, shift, if down { 1 } else { -1 });
-            }
-        }
-        Key::PageUp => b.vertical(v, shift, -page),
-        Key::PageDown => b.vertical(v, shift, page),
+        Key::ArrowUp | Key::ArrowDown if ctrl || alt => return false,
+        Key::ArrowUp => vert(b, -1),
+        Key::ArrowDown => vert(b, 1),
+        Key::PageUp => vert(b, -page),
+        Key::PageDown => vert(b, page),
         Key::Home if ctrl => b.edge(v, shift, false),
         Key::End if ctrl => b.edge(v, shift, true),
         Key::Home => b.home(v, shift),
@@ -283,17 +294,14 @@ fn key_press(b: &mut Buffer, v: usize, key: Key, m: Modifiers, page: isize, ro: 
         Key::Z if ctrl && shift => return b.redo(v),
         Key::Z if ctrl && !alt => return b.undo(v),
         Key::Y if ctrl && !alt => return b.redo(v),
-        Key::D if ctrl && !shift && !alt => return b.add_next(v).is_some(),
-        Key::L if ctrl && shift && !alt => return b.select_all_matches(v),
-        // En el teclado español la / va con Mayús (Ctrl+Mayús+7): se acepta con o sin ella.
-        Key::Slash if ctrl && !alt => b.toggle_comment(v, comment),
         _ => return false,
     }
     true
 }
 
 /// Un evento con el editor enfocado. `true` si cambió el texto o algún cursor.
-fn handle(ui: &egui::Ui, b: &mut Buffer, v: usize, e: &Event, page: isize, preedit: &mut Option<String>, ro: bool, comment: (&str, &str)) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn handle(ui: &egui::Ui, b: &mut Buffer, v: usize, e: &Event, page: isize, preedit: &mut Option<String>, ro: bool, comment: (&str, &str), wrap: Option<usize>) -> bool {
     match e {
         Event::Text(_) | Event::Paste(_) | Event::Ime(_) if ro => return false,
         Event::Text(t) if t != "\n" && t != "\r" => b.type_text(v, t),
@@ -318,7 +326,7 @@ fn handle(ui: &egui::Ui, b: &mut Buffer, v: usize, e: &Event, page: isize, preed
             }
             b.type_text(v, t);
         }
-        Event::Key { key, pressed: true, modifiers, .. } => return key_press(b, v, *key, *modifiers, page, ro, comment),
+        Event::Key { key, pressed: true, modifiers, .. } => return key_press(b, v, *key, *modifiers, page, ro, comment, wrap),
         _ => return false,
     }
     true
@@ -367,8 +375,10 @@ pub fn editor(
         let page = ((ui.available_height() / lh) as isize - 2).max(1);
         let ext = d.path.extension().or(d.path.file_name()).unwrap_or_default().to_string_lossy().into_owned();
         let comment = comment_tokens(&ext);
+        // Ancho de fila del frame anterior: el de este se calcula después, al dibujar.
+        let wrap = d.wrapped.as_ref().filter(|_| opts.wrap).map(|w| w.1);
         for e in ui.input(|i| i.filtered_events(&filter)) {
-            moved |= handle(ui, &mut d.text, v, &e, page, &mut preedit, d.readonly.is_some(), comment);
+            moved |= handle(ui, &mut d.text, v, &e, page, &mut preedit, d.readonly.is_some(), comment, wrap);
         }
     }
     if moved {

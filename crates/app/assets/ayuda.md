@@ -79,7 +79,7 @@ Esta guía está en la columna de la derecha; a la izquierda tienes el índice. 
 - **Pareja de paréntesis**: con el cursor junto a uno, su pareja se marca con un recuadro. Los paréntesis, corchetes y llaves van de colores según lo anidados que están (tres colores que se repiten), salvo los que van dentro de una cadena o un comentario de una sola línea.
 - **Comentar**: `Ctrl+/` (en el teclado español, `Ctrl+Mayús+7`) comenta las líneas del cursor o de la selección con el comentario de su lenguaje (`//`, `#`, `--`, `<!-- -->`…); si ya lo estaban todas, las descomenta.
 - **Guías de sangría**: una raya fina por cada nivel de sangría ayuda a ver dónde empieza y acaba cada bloque.
-- **Ajuste de línea**: `Alt+Z` (o Ver › Ajustar las líneas largas) hace que las líneas que no caben sigan debajo en vez de salirse por la derecha. Se recuerda al cerrar. Las flechas ↑↓ siguen moviéndose por líneas enteras.
+- **Ajuste de línea**: `Alt+Z` (o Ver › Ajustar las líneas largas) hace que las líneas que no caben sigan debajo en vez de salirse por la derecha. Se recuerda al cerrar. Las flechas ↑↓ (y AvPág, RePág) van fila a fila, como se ven.
 - **Mover líneas**: `Alt+↑` y `Alt+↓`. **Duplicar**: `Mayús+Alt+↓`.
 - **Borrar palabras**: `Ctrl+Retroceso` y `Ctrl+Supr`.
 - **Moverse**: `Ctrl+←/→` salta palabras, `Inicio` va al principio del texto de la línea (otra vez, al principio de la línea), `Ctrl+Inicio/Fin` al principio o final del archivo.
@@ -362,7 +362,7 @@ Su `Cargo.toml` lleva `crate-type = ["cdylib"]` en `[lib]`. Se compila con `carg
 
 - `Ctrl+,` abre Ajustes. La caja **Buscar en Ajustes** encuentra una opción por su nombre («números», «barra», «API key»…) y un clic lleva a su página.
 - **General**: guardar automáticamente, ajuste de línea, autor de cada línea (git blame), avisar de versiones nuevas (desactivado de serie; mira una vez al abrir Forja) y los avisos silenciados.
-- **Atajos**: cada orden de Forja con su atajo. Un clic en el atajo y luego la combinación nueva lo cambia (`Esc` cancela, `Retroceso` lo deja sin atajo); si otra orden lo usaba, se le quita y se avisa. **De serie** lo devuelve. Los menús y la paleta enseñan siempre el atajo vigente. Los del propio editor (`Ctrl+D`, `Ctrl+/`, flechas…) son fijos.
+- **Atajos**: cada orden de Forja con su atajo. Un clic en el atajo y luego la combinación nueva lo cambia (`Esc` cancela, `Retroceso` lo deja sin atajo); si otra orden lo usaba, se le quita y se avisa. **De serie** lo devuelve. Los menús y la paleta enseñan siempre el atajo vigente. Los del propio editor (`Ctrl+D`, `Ctrl+/`, `Alt+↑`…) van aparte, en **Editor**, y solo valen con el editor enfocado.
 
 ## Atajos de teclado
 

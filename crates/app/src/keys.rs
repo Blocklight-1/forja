@@ -2,9 +2,7 @@
 
 use super::*;
 
-/// Órdenes con atajo configurable (Ajustes › Atajos): (id, nombre, atajo de serie). Los del propio editor (Ctrl+D,
-/// Ctrl+/, flechas…) son fijos.
-// shortcut: los del editor no se pueden cambiar; para eso, pasar `view::key_press` a esta misma tabla.
+/// Órdenes con atajo configurable (Ajustes › Atajos): (id, nombre, atajo de serie).
 pub(crate) const BINDINGS: &[(&str, &str, &str)] = &[
     ("paleta", "Paleta de comandos", "Ctrl+Mayús+P"),
     ("ir-archivo", "Ir a archivo", "Ctrl+P"),
@@ -41,6 +39,35 @@ pub(crate) const BINDINGS: &[(&str, &str, &str)] = &[
     ("ir-editor", "Ir al editor", "Ctrl+1"),
     ("ir-lateral", "Ir al lateral", "Ctrl+0"),
 ];
+
+/// Atajos del propio editor, también configurables: los atiende `view::key_press` con el editor enfocado.
+pub(crate) const EDITOR: &[(&str, &str, &str)] = &[
+    ("sig-coincidencia", "Añadir la siguiente coincidencia", "Ctrl+D"),
+    ("todas-coincidencias", "Seleccionar todas las coincidencias", "Ctrl+Mayús+L"),
+    ("comentar", "Comentar o descomentar", "Ctrl+/"),
+    ("subir-lineas", "Subir líneas", "Alt+↑"),
+    ("bajar-lineas", "Bajar líneas", "Alt+↓"),
+    ("duplicar-lineas", "Duplicar líneas", "Mayús+Alt+↓"),
+    ("cursor-arriba", "Añadir cursor arriba", "Ctrl+Alt+↑"),
+    ("cursor-abajo", "Añadir cursor abajo", "Ctrl+Alt+↓"),
+];
+
+/// Todas las órdenes con atajo: las de la app y las del editor.
+pub(crate) fn all() -> impl Iterator<Item = &'static (&'static str, &'static str, &'static str)> {
+    BINDINGS.iter().chain(EDITOR)
+}
+
+/// Atajos vigentes del editor, ya leídos. Se rellena junto a `LABELS`.
+pub(crate) static EDITOR_KEYS: std::sync::Mutex<Vec<(&str, egui::KeyboardShortcut)>> = std::sync::Mutex::new(Vec::new());
+
+/// La orden del editor que corresponde a una tecla con sus modificadores.
+pub(crate) fn editor_action(key: egui::Key, m: egui::Modifiers) -> Option<&'static str> {
+    EDITOR_KEYS.lock().unwrap().iter().find(|(_, k)| {
+        // En el teclado español la / va con Mayús (Ctrl+Mayús+7): se acepta con o sin ella.
+        let shift_ok = k.modifiers.shift == m.shift || key == egui::Key::Slash;
+        k.logical_key == key && k.modifiers.command == m.command && k.modifiers.alt == m.alt && shift_ok
+    }).map(|(id, _)| *id)
+}
 
 /// Nombre de una tecla como se escribe en los atajos (en castellano donde hace falta).
 fn key_name(k: egui::Key) -> String {
@@ -117,7 +144,9 @@ pub(crate) fn label(default: &str) -> String {
 
 /// Rehace `LABELS` con los atajos cambiados.
 pub(crate) fn refresh_labels(keys: &HashMap<String, String>) {
-    *LABELS.lock().unwrap() = BINDINGS.iter().filter_map(|(id, _, d)| Some((d.to_string(), keys.get(*id)?.clone()))).collect();
+    *LABELS.lock().unwrap() = all().filter_map(|(id, _, d)| Some((d.to_string(), keys.get(*id)?.clone()))).collect();
+    let now = |id: &str, d: &str| keys.get(id).map_or(d, |s| s.as_str()).to_owned();
+    *EDITOR_KEYS.lock().unwrap() = EDITOR.iter().filter_map(|(id, _, d)| Some((*id, parse(&now(id, d))?))).collect();
 }
 
 /// Si se ha pedido llevar el foco a `zone`, se lo da a `r` (su primer control). Suelta, para usarla mientras otro
@@ -185,7 +214,7 @@ impl App {
 
     /// Atajo vigente de una orden: el que puso el usuario (vacío si lo quitó) o el de serie.
     pub(crate) fn key_of(&self, id: &str) -> String {
-        self.settings.keys.get(id).cloned().unwrap_or_else(|| BINDINGS.iter().find(|b| b.0 == id).map_or(String::new(), |b| b.2.to_owned()))
+        self.settings.keys.get(id).cloned().unwrap_or_else(|| all().find(|b| b.0 == id).map_or(String::new(), |b| b.2.to_owned()))
     }
 
     fn run_binding(&mut self, id: &str) {
@@ -345,7 +374,7 @@ mod tests {
 
     #[test]
     fn shortcuts_round_trip() {
-        for (_, _, d) in BINDINGS {
+        for (_, _, d) in all() {
             let k = parse(d).unwrap_or_else(|| panic!("no se entiende {d}"));
             assert_eq!(&format(k), d);
         }

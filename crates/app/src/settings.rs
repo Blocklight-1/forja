@@ -299,7 +299,7 @@ impl App {
 
     /// Ajustes › Atajos: cada orden con su atajo; un clic en él apunta el siguiente que se pulse.
     fn keys_page(&mut self, ui: &mut egui::Ui) {
-        ui.weak("Pulsa un atajo para cambiarlo y luego la combinación nueva (Esc cancela, Retroceso lo quita). Los del propio editor (Ctrl+D, Ctrl+/, flechas…) son fijos.");
+        ui.weak("Pulsa un atajo para cambiarlo y luego la combinación nueva (Esc cancela, Retroceso lo quita). Los del editor solo valen con el editor enfocado.");
         ui.add_space(6.0);
         // Apuntando: la primera tecla con su combinación, sin contar los modificadores solos.
         if let Some(id) = self.capturing.clone() {
@@ -320,7 +320,7 @@ impl App {
                 Some((k, m)) if keys::KEYS.contains(&k) => {
                     let combo = keys::format(egui::KeyboardShortcut::new(m, k));
                     // Si ya lo usaba otra orden, se lo quita y avisa.
-                    if let Some((other, name, _)) = keys::BINDINGS.iter().find(|(o, ..)| *o != id && self.key_of(o) == combo) {
+                    if let Some((other, name, _)) = keys::all().find(|(o, ..)| *o != id && self.key_of(o) == combo) {
                         self.settings.keys.insert(other.to_string(), String::new());
                         self.toasts.add(format!("{combo} era de «{name}»: ahora esa orden no tiene atajo"));
                     }
@@ -338,7 +338,11 @@ impl App {
         }
         let mut reset = None;
         egui::Grid::new("atajos").num_columns(3).striped(true).spacing([16.0, 4.0]).show(ui, |ui| {
-            for (id, name, default) in keys::BINDINGS {
+            for (id, name, default) in keys::all() {
+                if *id == keys::EDITOR[0].0 {
+                    ui.strong("Editor");
+                    ui.end_row();
+                }
                 ui.label(*name);
                 let now = self.key_of(id);
                 let text = if self.capturing.as_deref() == Some(id) { "Pulsa el atajo…".to_owned() } else if now.is_empty() { "(sin atajo)".to_owned() } else { now.clone() };

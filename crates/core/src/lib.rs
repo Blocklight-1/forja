@@ -702,6 +702,36 @@ impl Buffer {
         });
     }
 
+    /// ↑↓ con ajuste de línea: `rows` filas de `w` columnas (una línea larga ocupa varias). La meta es la columna
+    /// dentro de la fila.
+    pub fn vertical_rows(&mut self, v: usize, extend: bool, rows: isize, w: usize) {
+        let hidden = self.hidden(v).to_vec();
+        let len = self.len();
+        self.move_with(v, extend, |r, s| {
+            let segs = |l: usize| line_len(r, l).div_ceil(w).max(1);
+            let mut line = r.char_to_line(s.head);
+            let col = s.head - r.line_to_char(line);
+            let mut seg = (col / w).min(segs(line) - 1);
+            let goal = s.goal.unwrap_or(col - seg * w);
+            for _ in 0..rows.unsigned_abs() {
+                if rows > 0 && seg + 1 < segs(line) {
+                    seg += 1;
+                } else if rows < 0 && seg > 0 {
+                    seg -= 1;
+                } else {
+                    match step_lines(&hidden, line, rows.signum(), r.len_lines()) {
+                        None if rows < 0 => return (0, None),
+                        None => return (len, None),
+                        Some(t) => (line, seg) = (t, if rows > 0 { 0 } else { segs(t) - 1 }),
+                    }
+                }
+            }
+            // En una fila que no es la última de su línea, el final es el principio de la siguiente: no se llega.
+            let max = if seg + 1 < segs(line) { seg * w + w - 1 } else { line_len(r, line) };
+            (r.line_to_char(line) + (seg * w + goal).min(max), Some(goal))
+        });
+    }
+
     /// Inicio: primero donde acaba la sangría y, si ya estaba ahí, la columna 0.
     pub fn home(&mut self, v: usize, extend: bool) {
         self.move_with(v, extend, |r, s| {
@@ -1268,6 +1298,27 @@ mod tests {
         b.set_sels(0, vec![Sel::caret(16)]);
         b.unfold_cursors(0);
         assert!(b.hidden(0).is_empty());
+    }
+
+    #[test]
+    fn vertical_by_rows() {
+        // Filas de 4: «abcdefghij» ocupa 3 (abcd, efgh, ij); «xy», una.
+        let mut b = buf("abcdefghij\nxy\n", &[1]);
+        b.vertical_rows(0, false, 1, 4);
+        assert_eq!(b.primary(0).head, 5, "baja a la segunda fila de la misma línea");
+        b.vertical_rows(0, false, 1, 4);
+        assert_eq!(b.primary(0).head, 9);
+        b.vertical_rows(0, false, 1, 4);
+        assert_eq!(b.primary(0).head, 12, "a la línea siguiente, con la columna recortada");
+        b.vertical_rows(0, false, -1, 4);
+        assert_eq!(b.primary(0).head, 9, "sube a la última fila de la línea larga, recuerda la columna 1");
+        b.vertical_rows(0, false, -2, 4);
+        assert_eq!(b.primary(0).head, 1);
+        b.vertical_rows(0, false, -1, 4);
+        assert_eq!(b.primary(0).head, 0, "arriba del todo, al principio");
+        b.set_sels(0, vec![Sel::caret(3)]);
+        b.vertical_rows(0, false, 1, 4);
+        assert_eq!(b.primary(0).head, 7);
     }
 
     #[test]
