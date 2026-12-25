@@ -262,7 +262,7 @@ impl App {
             ui.label(egui::RichText::new("Commits de git").strong());
             match &self.history.as_ref().unwrap().1 {
                 Err(e) if e == LOADING => {}
-                Err(e) if e.contains("not a git repository") => {
+                Err(e) if e.contains("not a git repository") || e.contains("outside repository") => {
                     ui.weak("Este archivo no está en un repositorio git.");
                 }
                 Err(e) => {

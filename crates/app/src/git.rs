@@ -132,15 +132,22 @@ pub enum Mark {
 pub fn line_marks(old: &str, new: &str) -> Vec<(usize, usize, Mark)> {
     use similar::DiffOp::*;
     let diff = similar::TextDiff::from_lines(old, new);
-    diff.ops()
-        .iter()
-        .filter_map(|op| match *op {
-            Insert { new_index, new_len, .. } => Some((new_index, new_len, Mark::Added)),
-            Replace { new_index, new_len, .. } => Some((new_index, new_len, Mark::Changed)),
-            Delete { new_index, .. } => Some((new_index, 0, Mark::Deleted)),
-            Equal { .. } => None,
-        })
-        .collect()
+    let mut out = vec![];
+    for op in diff.ops() {
+        match *op {
+            Insert { new_index, new_len, .. } => out.push((new_index, new_len, Mark::Added)),
+            // Lo que sobra de un cambio (más líneas nuevas que viejas) es añadido.
+            Replace { old_len, new_index, new_len, .. } => {
+                out.push((new_index, new_len.min(old_len), Mark::Changed));
+                if new_len > old_len {
+                    out.push((new_index + old_len, new_len - old_len, Mark::Added));
+                }
+            }
+            Delete { new_index, .. } => out.push((new_index, 0, Mark::Deleted)),
+            Equal { .. } => {}
+        }
+    }
+    out
 }
 
 /// Quién cambió por última vez cada línea: (autor, segundos desde 1970, resumen del commit); `None` si aún no
@@ -312,6 +319,7 @@ mod tests {
         assert_eq!(line_marks(old, new), vec![(1, 1, Mark::Changed), (3, 1, Mark::Changed)]);
         assert_eq!(line_marks("a\nb\n", "a\nx\nb\n"), vec![(1, 1, Mark::Added)]);
         assert_eq!(line_marks("a\nb\nc\n", "a\nc\n"), vec![(1, 0, Mark::Deleted)]);
+        assert_eq!(line_marks("a\nb\n", "a\nB\nnueva\n"), vec![(1, 1, Mark::Changed), (2, 1, Mark::Added)]);
     }
 
     #[test]

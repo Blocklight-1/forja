@@ -196,6 +196,14 @@ python = "pyright-langserver --stdio"
 - Si la carpeta no es un repositorio, ofrece crearlo.
 - La barra de estado muestra la rama; un clic abre el panel de git.
 
+### Git en el editor
+
+- **Marcas en el margen**: junto a los números de línea, una barra verde marca las líneas añadidas desde el último commit, una azul las cambiadas y un triángulo rojo dónde se borraron. Se actualizan medio segundo después de dejar de escribir.
+- **Autor de cada línea** (Ver › Autor de cada línea, desactivado de serie): al final de la línea del cursor, en gris, quién la cambió por última vez, hace cuánto y el mensaje de ese commit (git blame). Solo con el archivo guardado; las líneas nuevas dicen «Sin commit todavía».
+- **Diferencias en dos columnas**: al ver los cambios de un archivo (panel Git), de un commit (Historial) o de una versión guardada, lo de antes sale a la izquierda y lo de después a la derecha, con lo borrado en rojo, lo añadido en verde y las líneas cambiadas una frente a otra.
+- **Conflictos de un merge**: si un archivo tiene marcas `<<<<<<<` / `=======` / `>>>>>>>`, encima del editor aparece una barra para quedarse con lo de aquí, con lo que llega o con los dos, en el conflicto del cursor; la flecha va al siguiente. Se deshace con `Ctrl+Z`.
+- **Problemas de todo el proyecto**: el contador de errores y avisos de la barra de abajo es del archivo activo; un clic abre la lista de todos los archivos que han revisado los servidores de lenguaje (también los que no están abiertos, si el servidor los revisa), con el activo primero. Un clic en uno lleva a él.
+
 ## Chat con IA
 
 - `Ctrl+L` abre el chat. La primera vez pide añadir un proveedor: Ajustes › Modelos y API keys.
