@@ -1,76 +1,99 @@
 //! Procesos del proyecto (terminal, flutter run, gradle, cargo, npm…) con la salida por líneas,
 //! y las tareas que se ofrecen según los archivos de la carpeta.
 
+use portable_pty::{CommandBuilder, MasterPty, PtySize};
+pub use vt100;
 use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{
         Arc,
         mpsc::{Receiver, channel},
     },
 };
 
-/// Líneas que se guardan por proceso; las más antiguas se descartan.
-const MAX_LINES: usize = 10_000;
+/// Líneas de historia por terminal, con sus colores. Cada celda ocupa 32 bytes: 1000 líneas de 120 columnas son
+/// unos 4 MB, solo si se llenan.
+// shortcut: 1000 líneas; para más sin gastar tanto, guardar la historia vieja como texto con tramos de color.
+const SCROLLBACK: usize = 1000;
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
+/// Un proceso en un terminal de verdad (ConPTY en Windows, pty en Linux): colores, cursor y programas a pantalla
+/// completa. La pantalla y su historia las lleva `vt`.
 pub struct Proc {
     pub title: String,
     /// Carpeta donde se lanzó: las rutas relativas de la salida son respecto a ella.
     pub cwd: PathBuf,
-    child: Child,
-    stdin: Option<ChildStdin>,
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    master: Box<dyn MasterPty + Send>,
+    writer: Box<dyn Write + Send>,
     rx: Receiver<Vec<u8>>,
-    pub lines: Vec<String>,
-    /// Última línea aún sin salto (avisos como "¿qué dispositivo?" no lo llevan).
-    partial: Vec<u8>,
+    pub vt: vt100::Parser,
     pub exit: Option<i32>,
 }
 
 impl Proc {
     /// Lanza `cmd` con el intérprete del sistema, así funcionan .bat/.cmd (flutter, gradlew, npm) y el PATH.
-    // shortcut: tuberías, no un terminal de verdad (ConPTY): programas a pantalla completa (vim, htop) no funcionan.
     pub fn spawn(title: &str, cmd: &str, cwd: &Path, wake: Wake) -> io::Result<Proc> {
         #[cfg(windows)]
-        let mut command = {
-            use std::os::windows::process::CommandExt;
-            let mut c = Command::new("cmd");
-            // La consola oculta de una app de ventana usa la página de códigos antigua: pasarla a UTF-8 para los acentos.
-            c.args(["/D", "/C"]).raw_arg(format!("chcp 65001 >nul & {cmd}")).creation_flags(0x0800_0000); // sin ventana de consola
+        let mut c = {
+            let mut c = CommandBuilder::new("cmd");
+            // UTF-8 para los acentos de los programas que escriben con la página de códigos de la consola.
+            c.args(["/D", "/C", &format!("chcp 65001 >nul & {cmd}")]);
             c
         };
         #[cfg(not(windows))]
-        let mut command = {
-            let mut c = Command::new("sh");
+        let mut c = {
+            let mut c = CommandBuilder::new("sh");
             c.args(["-c", cmd]);
             c
         };
-        let mut child = command.current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        c.cwd(cwd);
+        Self::start(title, c, cwd, wake)
+    }
+
+    /// Una terminal para escribir en ella: PowerShell en Windows, el intérprete del usuario en Linux.
+    pub fn shell(cwd: &Path, wake: Wake) -> io::Result<Proc> {
+        #[cfg(windows)]
+        let mut c = {
+            let mut c = CommandBuilder::new("powershell");
+            c.arg("-NoLogo");
+            c
+        };
+        #[cfg(not(windows))]
+        let mut c = CommandBuilder::new(std::env::var("SHELL").unwrap_or_else(|_| "sh".into()));
+        c.cwd(cwd);
+        Self::start("Terminal", c, cwd, wake)
+    }
+
+    fn start(title: &str, cmd: CommandBuilder, cwd: &Path, wake: Wake) -> io::Result<Proc> {
+        let size = PtySize { rows: 24, cols: 100, pixel_width: 0, pixel_height: 0 };
+        let pair = portable_pty::native_pty_system().openpty(size).map_err(err)?;
+        let child = pair.slave.spawn_command(cmd).map_err(err)?;
+        drop(pair.slave); // si no, el lector no ve el final cuando acaba el proceso
+        let mut reader = pair.master.try_clone_reader().map_err(err)?;
+        let writer = pair.master.take_writer().map_err(err)?;
         let (tx, rx) = channel();
-        let out: [Box<dyn Read + Send>; 2] = [Box::new(child.stdout.take().unwrap()), Box::new(child.stderr.take().unwrap())];
-        for mut r in out {
-            let (tx, wake) = (tx.clone(), wake.clone());
-            std::thread::spawn(move || {
-                let mut buf = [0; 4096];
-                while let Ok(n @ 1..) = r.read(&mut buf) {
-                    if tx.send(buf[..n].to_vec()).is_err() {
-                        break;
-                    }
-                    wake();
+        std::thread::spawn(move || {
+            let mut buf = [0; 8192];
+            while let Ok(n @ 1..) = reader.read(&mut buf) {
+                if tx.send(buf[..n].to_vec()).is_err() {
+                    break;
                 }
-                wake(); // para que la interfaz vea que ha terminado
-            });
-        }
+                wake();
+            }
+            wake(); // para que la interfaz vea que ha terminado
+        });
         Ok(Proc {
             title: title.to_owned(),
             cwd: cwd.to_path_buf(),
-            stdin: child.stdin.take(),
             child,
+            master: pair.master,
+            writer,
             rx,
-            lines: Vec::new(),
-            partial: Vec::new(),
+            vt: vt100::Parser::new(nz(size.rows), nz(size.cols), SCROLLBACK),
             exit: None,
         })
     }
@@ -79,57 +102,104 @@ impl Proc {
         self.exit.is_none()
     }
 
-    /// Escribe en la entrada del proceso (una línea de la terminal, o `r` para hot reload).
+    /// Escribe en el terminal: lo tecleado, una línea, o `r` para hot reload.
     pub fn send(&mut self, s: &str) {
-        if let Some(w) = &mut self.stdin {
-            let _ = w.write_all(s.as_bytes()).and_then(|_| w.flush());
+        let _ = self.writer.write_all(s.as_bytes()).and_then(|_| self.writer.flush());
+    }
+
+    /// Cambia el tamaño en filas y columnas (al cambiar el del panel).
+    pub fn resize(&mut self, rows: u16, cols: u16) {
+        if self.vt.screen().size() != (nz(rows), nz(cols)) && rows > 1 && cols > 1 {
+            self.vt.screen_mut().set_size(nz(rows), nz(cols));
+            let _ = self.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
         }
     }
 
     pub fn poll(&mut self) {
         while let Ok(chunk) = self.rx.try_recv() {
-            self.partial.extend_from_slice(&chunk);
-            while let Some(i) = self.partial.iter().position(|&b| b == b'\n') {
-                let line: Vec<u8> = self.partial.drain(..=i).collect();
-                self.lines.push(clean(&line));
+            self.vt.process(&chunk);
+            // «¿Dónde está el cursor?» (ConPTY lo pregunta al arrancar y espera la respuesta; algunos programas también).
+            if chunk.windows(4).any(|w| w == b"\x1b[6n") {
+                let (r, c) = self.vt.screen().cursor_position();
+                self.send(&format!("\x1b[{};{}R", r + 1, c + 1));
             }
-        }
-        if self.lines.len() > MAX_LINES {
-            self.lines.drain(..self.lines.len() - MAX_LINES);
         }
         if self.exit.is_none() {
             if let Ok(Some(status)) = self.child.try_wait() {
-                self.exit = Some(status.code().unwrap_or(-1));
+                self.exit = Some(status.exit_code() as i32);
             }
         }
     }
 
-    /// La línea a medio escribir, si hay.
-    pub fn partial(&self) -> Option<String> {
-        (!self.partial.is_empty()).then(|| clean(&self.partial))
+    /// Todo el texto del terminal (historia y pantalla), sin colores ni líneas vacías al final.
+    pub fn text(&mut self) -> String {
+        let (rows, cols) = self.vt.screen().size();
+        let (rows, cols) = (rows.get(), cols);
+        let screen = self.vt.screen_mut();
+        let at = screen.scrollback();
+        screen.set_scrollback(usize::MAX);
+        let old = screen.scrollback();
+        let mut lines = Vec::new();
+        // De la más vieja a la pantalla: cada vista de `rows` filas, quedándose con lo nuevo de cada una.
+        let mut k = old;
+        loop {
+            screen.set_scrollback(k);
+            let take = if k == old { rows as usize } else { (rows as usize).min(old - k) };
+            let skip = rows as usize - take.min(rows as usize);
+            let page: Vec<String> = screen.rows(0, cols.get()).collect();
+            lines.extend(page.into_iter().skip(if k == old { 0 } else { skip }));
+            if k == 0 {
+                break;
+            }
+            k = k.saturating_sub(rows as usize);
+        }
+        screen.set_scrollback(at);
+        while lines.last().is_some_and(|l| l.trim().is_empty()) {
+            lines.pop();
+        }
+        lines.iter().map(|l| l.trim_end()).collect::<Vec<_>>().join("\n")
     }
 
     /// Mata el proceso y todos sus hijos (flutter y gradle lanzan varios).
     pub fn kill(&mut self) {
         if self.running() {
-            kill_tree(&mut self.child);
+            if let Some(pid) = self.child.process_id() {
+                kill_pid_tree(pid);
+            }
+            let _ = self.child.kill();
         }
     }
+
+    /// Número de proceso, para el panel de consumo.
+    pub fn pid(&self) -> Option<u32> {
+        self.child.process_id()
+    }
+}
+
+/// Mata un proceso por su número y todo lo que cuelga de él.
+fn kill_pid_tree(pid: u32) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0800_0000).status();
+    }
+    // shortcut: en Linux solo se mata el primero (lo hace child.kill()); para los hijos, matar su grupo de procesos.
+    #[cfg(not(windows))]
+    let _ = pid;
 }
 
 /// Mata un proceso y todos sus descendientes: `child.kill()` solo mata al primero (cmd.exe, python…)
 /// y deja vivos a los de verdad (java, dart).
+fn nz(n: u16) -> std::num::NonZeroU16 {
+    std::num::NonZeroU16::new(n.max(1)).unwrap()
+}
+
+fn err(e: impl std::fmt::Display) -> io::Error {
+    io::Error::other(e.to_string())
+}
+
 pub fn kill_tree(child: &mut Child) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let _ = Command::new("taskkill")
-            .args(["/T", "/F", "/PID", &child.id().to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(0x0800_0000)
-            .status();
-    }
+    kill_pid_tree(child.id());
     let _ = child.kill();
 }
 
@@ -137,31 +207,6 @@ impl Drop for Proc {
     fn drop(&mut self) {
         self.kill();
     }
-}
-
-/// Texto legible: UTF-8 con pérdida, sin códigos de color ANSI y quedándose con lo último tras un `\r`
-/// (las barras de progreso se reescriben así).
-pub fn clean(raw: &[u8]) -> String {
-    let s = String::from_utf8_lossy(raw);
-    let s = s.trim_end_matches(['\n', '\r']);
-    let s = s.rsplit('\r').next().unwrap_or_default();
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            // ESC [ … letra
-            if chars.next() == Some('[') {
-                for c in chars.by_ref() {
-                    if c.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 /// Referencia `archivo.ext:línea[:columna]` dentro de una línea de salida (errores de Dart, Java, Rust, TS…).
@@ -226,13 +271,21 @@ pub fn detect(root: &Path) -> Vec<(String, String)> {
 /// Dispositivos para `flutter run` como (nombre, id). Sin terminal, Flutter no pregunta cuál usar si hay varios.
 /// Tarda unos segundos: llamar fuera del hilo de la interfaz.
 pub fn flutter_devices(root: &Path) -> Vec<(String, String)> {
-    let Ok(mut p) = Proc::spawn("", "flutter devices --machine", root, Arc::new(|| {})) else { return Vec::new() };
-    while p.running() {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        p.poll();
-    }
-    p.poll();
-    parse_devices(&p.lines.join("\n"))
+    // Sin terminal: su salida es JSON y un terminal la partiría a lo ancho.
+    #[cfg(windows)]
+    let mut c = {
+        use std::os::windows::process::CommandExt;
+        let mut c = Command::new("cmd");
+        c.args(["/D", "/C", "flutter devices --machine"]).creation_flags(0x0800_0000);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut c = {
+        let mut c = Command::new("sh");
+        c.args(["-c", "flutter devices --machine"]);
+        c
+    };
+    c.current_dir(root).output().map(|o| parse_devices(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
 }
 
 fn parse_devices(out: &str) -> Vec<(String, String)> {
@@ -266,13 +319,6 @@ mod tests {
     }
 
     #[test]
-    fn cleans_output() {
-        assert_eq!(clean(b"\x1b[1;31merror\x1b[0m: mal\r\n"), "error: mal");
-        assert_eq!(clean(b"10%\r50%\r100%\n"), "100%");
-        assert_eq!(clean("año".as_bytes()), "año");
-    }
-
-    #[test]
     fn runs_and_reads_output() {
         let mut p = Proc::spawn("eco", "echo hola", Path::new("."), Arc::new(|| {})).unwrap();
         for _ in 0..100 {
@@ -284,7 +330,7 @@ mod tests {
         }
         p.poll();
         assert_eq!(p.exit, Some(0));
-        assert_eq!(p.lines, ["hola"]);
+        assert!(p.text().lines().any(|l| l.trim() == "hola"), "{:?}", p.text());
     }
 
     /// Comprueba que `r` llega a `flutter run` por la tubería. Lento y necesita Flutter y un proyecto:
@@ -297,13 +343,13 @@ mod tests {
         let wait = |p: &mut Proc, what: &str| {
             for _ in 0..3000 {
                 p.poll();
-                if p.lines.iter().any(|l| l.contains(what)) {
+                if p.text().contains(what) {
                     return;
                 }
-                assert!(p.running(), "flutter terminó:\n{}", p.lines.join("\n"));
+                assert!(p.running(), "flutter terminó:\n{}", p.text());
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            panic!("no apareció {what:?}:\n{}", p.lines.join("\n"));
+            panic!("no apareció {what:?}:\n{}", p.text());
         };
         wait(&mut p, "Flutter run key commands");
         p.send("r\n");

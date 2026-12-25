@@ -65,10 +65,15 @@ impl App {
     }
 
     pub(crate) fn new_terminal(&mut self) {
-        self.run("Terminal", "powershell -NoLogo -NoProfile -Command -");
-        // PowerShell 5.1 no hace caso a chcp para su salida: hay que decírselo.
-        if let Some(p) = self.procs.last_mut() {
-            p.send("[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n");
+        let active_dir = self.docs.get(self.active).and_then(|d| d.path.parent()).map(Path::to_path_buf);
+        let cwd = self.root.clone().or(active_dir).unwrap_or_else(|| ".".into());
+        match forja_tasks::Proc::shell(&cwd, self.lsp.wake.clone()) {
+            Ok(p) => {
+                self.procs.push(p);
+                (self.term, self.term_open) = (self.procs.len() - 1, true);
+                self.zone_req = Some(Zone::Terminal);
+            }
+            Err(e) => self.toasts.error(format!("No se pudo abrir la terminal: {e}")),
         }
     }
 
@@ -89,54 +94,17 @@ impl App {
             ui.horizontal(|ui| {
                 if p.running() {
                     if p.title.starts_with("flutter run") {
-                        if ui.button(format!("{} Hot reload (r)", ph::LIGHTNING)).clicked() { p.send("r\n") }
-                        if ui.button(format!("{} Hot restart (R)", ph::ARROWS_CLOCKWISE)).clicked() { p.send("R\n") }
+                        if ui.button(format!("{} Hot reload (r)", ph::LIGHTNING)).clicked() { p.send("r") }
+                        if ui.button(format!("{} Hot restart (R)", ph::ARROWS_CLOCKWISE)).clicked() { p.send("R") }
                     }
                     if ui.button(format!("{} Parar", ph::STOP)).clicked() { p.kill() }
                 } else {
                     ui.weak(format!("Terminado (código {})", p.exit.unwrap_or(-1)));
                 }
             });
-            let partial = p.partial();
-            let total = p.lines.len() + partial.is_some() as usize;
-            let row = ui.text_style_height(&egui::TextStyle::Name(look::TERMINAL.into())) + ui.spacing().item_spacing.y;
-            egui::ScrollArea::both()
-                .id_salt(("salida", self.term))
-                .stick_to_bottom(true)
-                .auto_shrink(false)
-                .max_height((ui.available_height() - 30.0).max(40.0))
-                .show_rows(ui, row, total, |ui, rows| {
-                    for i in rows {
-                        let line = p.lines.get(i).or(partial.as_ref()).map_or("", |s| s.as_str());
-                        let text = egui::RichText::new(line).text_style(egui::TextStyle::Name(look::TERMINAL.into()));
-                        match forja_tasks::file_ref(line) {
-                            Some((f, l, c)) => {
-                                // Sin ajuste de línea: `show_rows` cuenta una fila por línea.
-                                let link = egui::Label::new(text.underline().color(ui.visuals().hyperlink_color))
-                                    .wrap_mode(egui::TextWrapMode::Extend)
-                                    .sense(egui::Sense::click());
-                                if ui.add(link).on_hover_text("Abrir en el editor").clicked() {
-                                    open_ref = Some((p.cwd.join(f), l, c));
-                                }
-                            }
-                            None => {
-                                ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
-                            }
-                        }
-                    }
-                });
-            let input = egui::TextEdit::singleline(&mut self.term_input)
-                .font(egui::TextStyle::Name(look::TERMINAL.into()))
-                .desired_width(f32::INFINITY)
-                .hint_text("Escribe un comando o una respuesta y pulsa Intro");
-            let r = ui.add_enabled(p.running(), input);
+            let (r, link) = term_view::terminal(ui, p, ui.make_persistent_id(("terminal", self.term)));
             take_focus(&mut self.zone_req, &mut self.zone, Zone::Terminal, &r);
-            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                let line = std::mem::take(&mut self.term_input);
-                p.send(&format!("{line}\n"));
-                p.lines.push(format!("> {line}"));
-                r.request_focus();
-            }
+            open_ref = link;
         }
         if let Some(i) = close {
             self.procs.remove(i); // al soltarlo se mata el proceso

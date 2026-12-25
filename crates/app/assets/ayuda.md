@@ -168,7 +168,9 @@ python = "pyright-langserver --stdio"
 ## Terminal y tareas
 
 - `Ctrl+J` muestra u oculta el panel de abajo. Si no hay ninguna terminal, abre una de PowerShell. El `+` abre otra.
-- Escribe un comando en la caja de abajo y pulsa Intro. Las rutas con línea (`src/main.rs:12:5`) en la salida son enlaces: un clic abre el archivo ahí.
+- Es una **terminal de verdad** (ConPTY en Windows): haz clic en ella y escribe. Funcionan los colores, la historia con ↑↓, el autocompletado con Tab y los programas a pantalla completa (el paginador de `git log`, vim, htop…). `Ctrl+C` interrumpe; con texto seleccionado (arrastrando), lo copia. `Ctrl+V` pega. La rueda del ratón sube por la historia (las últimas 1000 líneas); al escribir vuelve abajo.
+- Un clic en una línea con una ruta y su número (`src/main.rs:12:5`) abre el archivo ahí.
+- Los atajos de Forja (`Ctrl+J`, `Ctrl+P`, `Ctrl+B`…) siguen siendo de Forja aunque estés en la terminal.
 - **Tareas**: el menú Tareas detecta lo que tiene la carpeta y ofrece sus órdenes: Flutter (`flutter run` en cada dispositivo conectado, `pub get`, test, build apk), Gradle (build, clean, test, assembleDebug), Cargo (build, run, test) y los scripts de `package.json`.
 - Con `flutter run` en marcha aparecen **Hot reload** y **Hot restart**. **Parar** termina el proceso; la X de su pestaña lo cierra.
 - Al cerrar Forja se cierran también todos los procesos que lanzó.

@@ -96,11 +96,11 @@ impl App {
 
     /// Devuelve al agente la salida de sus comandos cuando acaban en el terminal.
     pub(crate) fn agent_runs(&mut self) {
-        let procs = &self.procs;
-        self.chat.runs.retain(|(title, reply)| match procs.iter().find(|p| &p.title == title) {
+        let procs = &mut self.procs;
+        self.chat.runs.retain(|(title, reply)| match procs.iter_mut().find(|p| &p.title == title) {
             Some(p) if p.running() => true,
             Some(p) => {
-                let out = format!("código de salida {}\n{}", p.exit.unwrap_or(-1), p.lines.join("\n"));
+                let out = format!("código de salida {}\n{}", p.exit.unwrap_or(-1), p.text());
                 let _ = reply.send(out);
                 false
             }

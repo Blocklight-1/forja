@@ -163,6 +163,8 @@ Visor de PDF hecho (hito 13, 5d; decidido en entrevista el 25-12-2026): PDFium 1
 
 Linux (pedido el 25-12-2026): Forja debe depender lo menos posible de Windows. Lo de Windows va tras `#[cfg(windows)]` con alternativa (Papelera: `gio trash`; mostrar en carpeta: `xdg-open`; fecha de versiones en UTC). El visor web (wry) y el de imágenes ya son multiplataforma.
 
+Terminal de verdad (decidido en entrevista el 25-12-2026): `portable-pty` (ConPTY en Windows, pty en Linux) y `vt100`; las tareas (flutter run, cargo…) también van por él. Historia: 1000 líneas con color (cada celda de vt100 ocupa 32 bytes: unos 4 MB por terminal si se llena; con 10 000 serían 38 MB). Exe de 31,7 a 32,9 MB (+1,2 MB, más de lo estimado: portable-pty trae varias dependencias). ConPTY pregunta la posición del cursor al arrancar (`ESC[6n`) y no sigue hasta que se le contesta. Falta: ratón dentro de los programas y, en Linux, matar los hijos de cada proceso.
+
 Fallos conocidos del hito 12, por arreglar (encontrados al repasar el 21-12-2026):
 - `assets/licencias.txt` es del 19-12-2026 y no incluye `wasmi` ni sus dependencias, que ya van dentro del exe. Hay que regenerarlo antes de repartir Forja a nadie.
 - `write_file` de las extensiones no mira el modo restringido: una extensión con permiso de disco escribe en una carpeta en la que aún no se confía.

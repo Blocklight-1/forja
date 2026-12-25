@@ -25,6 +25,7 @@ mod search;
 mod search_panel;
 mod seti;
 mod settings;
+mod term_view;
 mod terminal;
 mod view;
 mod web;
@@ -121,7 +122,6 @@ struct App {
     zone_req: Option<Zone>,
     /// Alt pulsada sola desde que se apretó (`Some(false)` si se combinó con otra tecla o el ratón).
     alt_tap: Option<bool>,
-    term_input: String,
     /// Dispositivos de Flutter de esta carpeta; `None` mientras se buscan.
     devices: Option<(PathBuf, Arc<Mutex<Option<Vec<(String, String)>>>>)>,
     chat: Chat,
