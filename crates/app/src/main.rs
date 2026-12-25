@@ -12,6 +12,7 @@ mod files;
 mod git;
 mod git_panel;
 mod image_view;
+mod job;
 mod keys;
 mod lang;
 mod look;
@@ -170,6 +171,11 @@ struct App {
     /// Visor web abierto y lo que se ha pedido abrir en él (se crea en `ui`, que tiene la ventana).
     web: Option<web::Web>,
     web_req: Option<String>,
+    /// Trabajos en otro hilo: buscar y reemplazar en el proyecto, la lista de «Ir a archivo» y git.
+    search_job: Option<job::Job<Vec<search::Hit>>>,
+    replace_job: Option<job::Job<io::Result<usize>>>,
+    files_job: Option<job::Job<Vec<PathBuf>>>,
+    git_jobs: Vec<job::Job<GitOut>>,
     /// Pestañas cerradas, la última al final (Ctrl+Mayús+T).
     closed: Vec<PathBuf>,
     history: Option<(PathBuf, Result<Vec<git::Commit>, String>)>,
@@ -254,6 +260,15 @@ struct GitView {
 }
 
 type Slot<T> = Arc<Mutex<Option<T>>>;
+
+/// Lo que devuelve una orden de git hecha en otro hilo, para aplicarlo en la ventana.
+enum GitOut {
+    Refresh(Result<git::Status, String>, Vec<String>),
+    /// Aviso de una orden que cambia el repositorio (init, cambiar o crear rama, commit); `true` si fue un commit hecho.
+    Note(String, bool),
+    Diff(String, String),
+    Log(PathBuf, Result<Vec<git::Commit>, String>),
+}
 
 #[derive(Default)]
 struct ModelsPage {
@@ -489,6 +504,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.backups(ctx);
+        self.git_poll();
         // Archivos o carpetas soltados en la ventana: una carpeta pasa a ser la abierta; los archivos, pestañas.
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         for p in dropped {

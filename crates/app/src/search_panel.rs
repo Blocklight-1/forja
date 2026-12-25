@@ -30,15 +30,47 @@ impl App {
         if go && !s.query.is_empty() {
             match re() {
                 Ok(re) => {
-                    s.hits = search::find(&root, &re);
-                    let files = s.hits.iter().map(|h| &h.path).collect::<HashSet<_>>().len();
-                    s.msg = format!("{} resultados en {files} archivos", s.hits.len());
+                    let r = root.clone();
+                    if let Some(old) = &self.search_job {
+                        old.cancel();
+                    }
+                    self.search_job = Some(job::Job::spawn("Buscando", self.lsp.wake.clone(), move |c| search::find(&r, &re, c)));
                 }
                 Err(e) => s.msg = format!("Expresión no válida: {e}"),
             }
         }
-        if replace {
-            self.replace_all(&root);
+        // Lo que va en otro hilo: progreso, cancelar y, al acabar, el resultado.
+        if let Some(j) = &self.search_job {
+            if j.ui(ui) {
+                j.cancel();
+            }
+            if let Some(hits) = j.take() {
+                let files = hits.iter().map(|h| &h.path).collect::<HashSet<_>>().len();
+                let cut = if j.cancelled() { " (cancelado)" } else { "" };
+                self.search.msg = format!("{} resultados en {files} archivos{cut}", hits.len());
+                (self.search.hits, self.search_job) = (hits, None);
+            }
+        }
+        if let Some(j) = &self.replace_job {
+            if j.ui(ui) {
+                j.cancel();
+            }
+            if let Some(r) = j.take() {
+                let cut = if j.cancelled() { " (cancelado: el resto de archivos queda sin tocar)" } else { "" };
+                match r {
+                    Ok(n) => {
+                        self.search.hits.clear();
+                        self.search.msg = format!("{n} reemplazos hechos{cut}");
+                        self.toasts.add(format!("{n} reemplazos hechos{cut}"));
+                    }
+                    Err(e) => self.toasts.error(format!("No se pudo reemplazar: {e}")),
+                }
+                self.replace_job = None;
+                self.reload_clean();
+            }
+        }
+        if replace && self.replace_job.is_none() {
+            self.replace_all();
             return;
         }
         ui.separator();
@@ -67,7 +99,7 @@ impl App {
         }
     }
 
-    pub(crate) fn replace_all(&mut self, root: &Path) {
+    pub(crate) fn replace_all(&mut self) {
         let s = &self.search;
         let Ok(re) = search::pattern(&s.query, s.case, s.word, s.regex) else { return };
         let mut files: Vec<PathBuf> = s.hits.iter().map(|h| h.path.clone()).collect();
@@ -82,16 +114,7 @@ impl App {
             return;
         }
         let with = if s.regex { s.replace.clone() } else { s.replace.replace('$', "$$") };
-        match search::replace(&files, &re, &with) {
-            Ok(n) => {
-                self.search.hits.clear();
-                self.search.msg = format!("{n} reemplazos hechos");
-                self.toasts.add(format!("{n} reemplazos hechos"));
-            }
-            Err(e) => self.toasts.error(&format!("No se pudo reemplazar: {e}")),
-        }
-        self.reload_clean();
-        let _ = root;
+        self.replace_job = Some(job::Job::spawn("Reemplazando", self.lsp.wake.clone(), move |c| search::replace(&files, &re, &with, c)));
     }
 
     /// Recalcula las coincidencias si cambió el texto o la búsqueda.

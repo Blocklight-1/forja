@@ -108,6 +108,7 @@ Esta guía está en la columna de la derecha; a la izquierda tienes el índice. 
 - **Reemplazar**: `Ctrl+H`. «Reemplazar» cambia la actual y pasa a la siguiente; «Reemplazar todo» las cambia todas de una vez (se deshace con `Ctrl+Z`). Con expresión regular, `$1` en el reemplazo es el primer grupo.
 - **En el proyecto**: `Ctrl+Mayús+F` abre la búsqueda en el lateral. Respeta el .gitignore. Un clic en un resultado abre el archivo en esa línea.
 - **Reemplazar en el proyecto**: escribe el texto nuevo y pulsa «Reemplazar todo». Pide confirmación porque escribe en disco y no se puede deshacer; si algún archivo afectado tiene cambios sin guardar, avisa para que lo guardes antes.
+- Buscar, reemplazar todo, la lista de «Ir a archivo» y git trabajan **en otro hilo**: la ventana sigue respondiendo en un proyecto enorme. Mientras, se ve una barra con lo que lleva (archivos hechos de cuántos) y un botón **Cancelar**: buscar se queda con lo encontrado hasta ese momento y reemplazar deja hechos los archivos que ya había tocado. Git no se puede parar a medias: cancelarlo es dejar de esperarlo.
 
 ## Moverse por el código
 

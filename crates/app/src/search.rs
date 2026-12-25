@@ -1,5 +1,6 @@
 //! Búsqueda y reemplazo en todo el proyecto, e «Ir a archivo» (Ctrl+P). Respeta .gitignore.
 
+use crate::job::Ctl;
 use regex::{Regex, RegexBuilder};
 use std::{
     fs, io,
@@ -44,9 +45,16 @@ fn text_of(p: &Path) -> Option<String> {
     fs::read_to_string(p).ok()
 }
 
-pub fn find(root: &Path, re: &Regex) -> Vec<Hit> {
+/// Busca en todo el proyecto, archivo a archivo, hasta acabar o hasta que lo cancelen.
+pub fn find(root: &Path, re: &Regex, ctl: &Ctl) -> Vec<Hit> {
     let mut hits = Vec::new();
-    for path in files(root) {
+    let files = files(root);
+    ctl.set_total(files.len());
+    for path in files {
+        if ctl.cancelled() {
+            break;
+        }
+        ctl.step();
         let Some(text) = text_of(&path) else { continue };
         for (n, line) in text.lines().enumerate() {
             if let Some(m) = re.find(line) {
@@ -62,9 +70,15 @@ pub fn find(root: &Path, re: &Regex) -> Vec<Hit> {
 }
 
 /// Reemplaza en estos archivos y devuelve cuántas coincidencias cambió. Respeta los saltos de línea del archivo.
-pub fn replace(paths: &[PathBuf], re: &Regex, with: &str) -> io::Result<usize> {
+/// Si lo cancelan, para entre un archivo y el siguiente: los ya hechos quedan hechos.
+pub fn replace(paths: &[PathBuf], re: &Regex, with: &str, ctl: &Ctl) -> io::Result<usize> {
     let mut total = 0;
+    ctl.set_total(paths.len());
     for p in paths {
+        if ctl.cancelled() {
+            break;
+        }
+        ctl.step();
         let Some(text) = text_of(p) else { continue };
         let n = re.find_iter(&text).count();
         if n > 0 {
@@ -108,15 +122,15 @@ mod tests {
         fs::write(tmp.join("build").join("b.dart"), "titulo").unwrap();
 
         let re = pattern("titulo", false, true, false).unwrap();
-        let hits = find(&tmp, &re);
+        let hits = find(&tmp, &re, &Ctl::default());
         assert_eq!(hits.iter().map(|h| (h.line, h.col)).collect::<Vec<_>>(), [(0, 6), (1, 6)]);
         assert!(hits.iter().all(|h| !h.path.starts_with(tmp.join("build"))));
-        assert!(pattern("tit", false, true, false).map(|r| find(&tmp, &r).is_empty()).unwrap());
-        assert_eq!(find(&tmp, &pattern("Titulo", true, false, false).unwrap()).len(), 1);
+        assert!(pattern("tit", false, true, false).map(|r| find(&tmp, &r, &Ctl::default()).is_empty()).unwrap());
+        assert_eq!(find(&tmp, &pattern("Titulo", true, false, false).unwrap(), &Ctl::default()).len(), 1);
         assert!(pattern("(", false, false, true).is_err());
-        assert_eq!(find(&tmp, &pattern(r"=\s*\d+", false, false, true).unwrap()).len(), 1);
+        assert_eq!(find(&tmp, &pattern(r"=\s*\d+", false, false, true).unwrap(), &Ctl::default()).len(), 1);
 
-        assert_eq!(replace(&[tmp.join("a.dart")], &re, "nombre").unwrap(), 2);
+        assert_eq!(replace(&[tmp.join("a.dart")], &re, "nombre", &Ctl::default()).unwrap(), 2);
         assert_eq!(fs::read_to_string(tmp.join("a.dart")).unwrap(), "final nombre = 42;\r\nprint(nombre);\r\n");
         fs::remove_dir_all(&tmp).unwrap();
     }

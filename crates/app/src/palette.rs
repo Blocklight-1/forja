@@ -35,7 +35,9 @@ impl App {
                 self.search.focus = tab == Tab::Search;
             }
             Cmd::GoToFile => {
-                self.files = self.project_dir().map(|r| search::files(&r)).unwrap_or_default();
+                if let Some(r) = self.project_dir() {
+                    self.files_job = Some(job::Job::spawn("Buscando archivos", self.lsp.wake.clone(), move |_| search::files(&r)));
+                }
                 self.palette = Some(Palette::new(Mode::Files, String::new()));
             }
             // La página de Apariencia se crea al dibujarse, con el modo (claro u oscuro) que se esté viendo.
@@ -129,6 +131,9 @@ impl App {
     }
 
     pub(crate) fn palette_ui(&mut self, ctx: &egui::Context) {
+        if let Some(f) = self.files_job.as_ref().and_then(|j| j.take()) {
+            (self.files, self.files_job) = (f, None);
+        }
         if self.palette.is_none() {
             return;
         }
@@ -247,6 +252,7 @@ impl App {
                         }
                         if items.is_empty() {
                             ui.weak(match p.mode {
+                                Mode::Files if self.files_job.is_some() => "Buscando archivos…",
                                 Mode::Files if self.files.is_empty() => "Abre una carpeta para buscar archivos",
                                 Mode::Line => "Escribe un número de línea",
                                 Mode::Rename | Mode::Move => "Escribe el nombre nuevo",
