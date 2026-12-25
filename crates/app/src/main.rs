@@ -14,6 +14,7 @@ mod git;
 mod git_panel;
 mod csv_view;
 mod http;
+mod hex_view;
 mod image_view;
 mod job;
 mod keys;
@@ -253,10 +254,10 @@ struct Outline {
 }
 
 enum Modal {
-    /// Al abrir: el archivo aún no está en una pestaña.
-    Binary(PathBuf, String, Disk),
-    /// Al pulsar «Editar igualmente».
-    EditBinary(PathBuf),
+    /// Al pulsar «Editar» en el visor hexadecimal.
+    EditHex(PathBuf),
+    /// Al quitar en Ajustes la copia del original antes de editar en hexadecimal.
+    NoHexBackup,
 }
 
 /// La guía de F1, comprimida por build.rs.
@@ -1140,17 +1141,10 @@ impl eframe::App for App {
             if let Some(d) = self.docs.get_mut(self.active).filter(|d| d.readonly.is_some()) {
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        let (color, msg) = match d.readonly {
-                            Some(Warn::Binary) => (ui.visuals().error_fg_color, format!("{} ARCHIVO BINARIO, en solo lectura. Si lo editas y lo guardas, SE PUEDE CORROMPER EL ARCHIVO y dejar de funcionar.", ph::WARNING_OCTAGON)),
-                            _ => (ui.visuals().warn_fg_color, format!("{} Tiene bytes que no son UTF-8 (se ven como �). Está en solo lectura: al guardar se perderían.", ph::WARNING)),
-                        };
-                        ui.colored_label(color, msg);
+                        // Los binarios van al visor hexadecimal: aquí solo llega UTF-8 con bytes rotos.
+                        ui.colored_label(ui.visuals().warn_fg_color, format!("{} Tiene bytes que no son UTF-8 (se ven como �). Está en solo lectura: al guardar se perderían.", ph::WARNING));
                         if ui.button("Editar igualmente").on_hover_text("Quita la solo lectura de este archivo").clicked() {
-                            if d.readonly == Some(Warn::Binary) && !self.settings.muted.iter().any(|m| m == "editar-binario") {
-                                (self.modal, self.modal_mute) = (Some(Modal::EditBinary(d.path.clone())), false);
-                            } else {
-                                d.readonly = None;
-                            }
+                            d.readonly = None;
                         }
                     });
                 });
@@ -1175,6 +1169,17 @@ impl eframe::App for App {
             } else if let Some(d) = self.docs.get_mut(self.active).filter(|d| d.image.is_some()) {
                 let name = d.path.display().to_string();
                 d.image.as_mut().unwrap().ui(ui, &name);
+            } else if let Some(d) = self.docs.get_mut(self.active).filter(|d| d.hex.is_some()) {
+                let h = d.hex.as_mut().unwrap();
+                h.backup = !self.settings.hex_no_backup;
+                if h.ui(ui) {
+                    if self.settings.muted.iter().any(|m| m == "editar-hex") {
+                        h.editing = true;
+                    } else {
+                        (self.modal, self.modal_mute) = (Some(Modal::EditHex(d.path.clone())), false);
+                    }
+                }
+                d.dirty = !d.hex.as_ref().unwrap().edits.is_empty();
             } else if let Some(d) = self.docs.get_mut(self.active).filter(|d| d.csv.is_some()) {
                 if ui.button(format!("{} Ver como texto", ph::TEXT_ALIGN_LEFT)).clicked() {
                     d.csv = None; // se suelta todo lo de la tabla

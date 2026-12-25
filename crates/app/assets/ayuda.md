@@ -89,7 +89,10 @@ Esta guía está en la columna de la derecha; a la izquierda tienes el índice. 
 
 - Forja detecta y conserva la codificación: UTF-8 (con o sin BOM), UTF-16 y Windows-1252. Los saltos de línea de Windows (CRLF) también se conservan al guardar.
 - Un archivo **UTF-8 con bytes rotos** se abre en solo lectura: los bytes que no se entienden se ven como �, y al guardar se perderían. Si aun así quieres editarlo, pulsa **Editar igualmente** en el aviso de arriba.
-- Un **archivo binario** (un .exe, una imagen, un .zip) no es texto. Al abrirlo, Forja muestra un aviso en el centro con **No abrir** y **Abrir en solo lectura**. Si después pulsas **Editar igualmente**, sale otro aviso: **Seguir en solo lectura** o **Entiendo que puedo corromperlo**. Guardar un binario editado como texto casi siempre lo estropea.
+- Un **archivo binario** (un .exe, un .zip, un .dat…) no es texto: se abre en el **visor hexadecimal**. Cada fila, su posición, 16 bytes en hexadecimal y los mismos como texto (`·` donde no son letras). Lee del disco solo lo que se ve, así que abre archivos de varios GB.
+- **Ir a** una posición (`0x1F00`, `1F00h` o `7936`) e **Intro**. **Buscar** texto o bytes (`FF 00 1A` o `0xCAFE`) e **Intro**: busca desde el byte marcado y da la vuelta al llegar al final.
+- **Editar** (tras un aviso, porque es arriesgado): un clic en un byte lo marca; escribe dos cifras hexadecimales para cambiarlo y pasa al siguiente. Las flechas y AvPág/RePág mueven la marca. Los cambiados salen en otro color. Solo se sobrescriben bytes: no se insertan ni se borran.
+- `Ctrl+S` escribe los cambios en el propio archivo. Antes de guardar el primero, Forja copia el original en `%APPDATA%\forja\copias\originales` y dice dónde. Esa copia se puede quitar en Ajustes › General (con otro aviso: sin ella no hay vuelta atrás).
 - Los dos avisos tienen la casilla **No volver a mostrar**. Para que vuelvan a salir: Ajustes › General.
 
 ## Escribir y editar

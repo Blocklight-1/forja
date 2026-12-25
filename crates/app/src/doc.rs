@@ -55,6 +55,8 @@ pub(crate) struct Doc {
     pub(crate) blame: Option<(Option<std::time::SystemTime>, crate::git::Blame)>,
     /// Seguir un registro (botón «Seguir»; de serie en los .log).
     pub(crate) follow: Option<Follow>,
+    /// Es binario: se ve y se edita en el visor hexadecimal, que lee del disco lo que se ve.
+    pub(crate) hex: Option<crate::hex_view::HexView>,
     /// .http: se pulsó «▶ Enviar» en esta línea.
     pub(crate) send: Option<usize>,
 }
@@ -217,7 +219,7 @@ impl Doc {
         let csv = crate::csv_view::is_csv(&path).then(Default::default);
         let follow = is_log(&path).then(|| Follow { on: true, len: file_len(&path), partial: false });
         let reveal = follow.as_ref().map(|_| (text.len(), text.len()));
-        Doc { path, text, readonly, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal, preview_text: None, changed: false, mtime, conflict: false, help: false, backup: None, seen: (0, 0.0), depths: vec![0], unit: 0, wrapped: None, image: None, pdf: None, csv, hints: vec![], hints_ver: u64::MAX, git_base: None, git_marks: (u64::MAX, vec![]), blame: None, follow, send: None }
+        Doc { path, text, readonly, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal, preview_text: None, changed: false, mtime, conflict: false, help: false, backup: None, seen: (0, 0.0), depths: vec![0], unit: 0, wrapped: None, image: None, pdf: None, csv, hints: vec![], hints_ver: u64::MAX, git_base: None, git_marks: (u64::MAX, vec![]), blame: None, follow, send: None, hex: None }
     }
 
     /// Cursor principal de la vista de la izquierda.
@@ -248,6 +250,11 @@ impl Doc {
     pub(crate) fn save(&mut self) -> io::Result<()> {
         if self.image.is_some() || self.pdf.is_some() {
             return Err(io::Error::other("Forja no edita imágenes ni PDF"));
+        }
+        if let Some(h) = &mut self.hex {
+            h.save()?;
+            self.dirty = false;
+            return Ok(());
         }
         if self.follow.as_ref().is_some_and(|f| f.partial) {
             return Err(io::Error::other("solo se cargó el final del archivo; guardarlo borraría el resto"));

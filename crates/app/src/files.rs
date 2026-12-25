@@ -70,10 +70,12 @@ impl App {
             }
             return;
         }
+        // Binario (mirando solo el principio, para no leer entero uno enorme): al visor hexadecimal.
+        if hex_view::looks_binary(&path) {
+            return self.open_hex(path);
+        }
         match disk::read(&path) {
-            Ok((text, disk, Some(Warn::Binary))) if !self.muted("binario") => {
-                (self.modal, self.modal_mute) = (Some(Modal::Binary(path, text, disk)), false);
-            }
+            Ok((_, _, Some(Warn::Binary))) => self.open_hex(path),
             Ok((text, disk, warn)) => {
                 // Un .svg se ve en el visor web y su código en la pestaña.
                 if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
@@ -85,6 +87,14 @@ impl App {
             }
             Err(e) => self.toasts.error(&format!("No se pudo abrir {}: {e}", path.display())),
         }
+    }
+
+    fn open_hex(&mut self, path: PathBuf) {
+        let mut d = Doc::new(path.clone(), "", Disk::default(), None);
+        d.hex = Some(hex_view::HexView::open(&path, self.lsp.wake.clone()));
+        forja_config::remember(&mut self.settings.recent_files, &path);
+        self.docs.push(d);
+        self.active = self.docs.len() - 1;
     }
 
     /// Pide el nombre de un archivo o carpeta nuevos. Se crea junto al archivo activo si está en la carpeta abierta;

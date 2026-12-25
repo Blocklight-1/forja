@@ -275,6 +275,8 @@ pub struct Settings {
     pub session: Session,
     /// Las pestañas de cada carpeta (solo de las recientes), para reabrirlas al volver a ella.
     pub projects: HashMap<PathBuf, Session>,
+    /// No copiar el original antes de guardar cambios en el visor hexadecimal (de serie sí se copia).
+    pub hex_no_backup: bool,
     /// Marcas que busca «Pendientes» además de TODO, FIXME, HACK y XXX.
     pub todo_words: Vec<String>,
     /// Al abrir Forja sin nada en la orden: la última carpeta con sus pestañas (si no, la bienvenida).

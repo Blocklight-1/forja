@@ -308,11 +308,24 @@ impl App {
     /// Aviso en el centro que tapa la ventana hasta que se elige: archivo binario al abrirlo o al ir a editarlo.
     pub(crate) fn modal_ui(&mut self, ctx: &egui::Context) {
         let Some(m) = &self.modal else { return };
-        let (path, title, body, safe, risky, key) = match m {
-            Modal::Binary(p, ..) => (p, "Este archivo es binario", "No es texto: es un programa, una imagen, un archivo comprimido o algo parecido. Se puede mirar en solo lectura, pero lo que veas no tendrá mucho sentido.", "No abrir", "Abrir en solo lectura", "binario"),
-            Modal::EditBinary(p) => (p, "¿Editar un archivo binario?", "Si lo cambias y lo guardas como texto, lo más probable es que se corrompa y deje de funcionar. Haz una copia antes si lo necesitas.", "Seguir en solo lectura", "Entiendo que puedo corromperlo", "editar-binario"),
+        let (name, title, body, safe, risky, key) = match m {
+            Modal::EditHex(p) => (
+                p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                "¿Editar este archivo byte a byte?",
+                "Es arriesgado: un solo byte mal puesto puede dejar el archivo inservible (un programa que no arranca, una imagen que no se abre). Los cambios se escriben en el propio archivo al guardar. Antes de guardar el primero, Forja copia el original en su carpeta de copias y te dice dónde (se puede desactivar en Ajustes › General).",
+                "Seguir solo mirando",
+                "Entiendo el riesgo: editar",
+                "editar-hex",
+            ),
+            Modal::NoHexBackup => (
+                String::new(),
+                "¿Editar binarios sin copia del original?",
+                "Sin esa copia, si un cambio estropea un archivo NO HABRÁ FORMA DE RECUPERARLO desde Forja: los cambios se escriben en el propio archivo. Hazlo solo si guardas tú tus propias copias.",
+                "Mantener la copia",
+                "Quitar la copia igualmente",
+                "",
+            ),
         };
-        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let mut answer = None;
         let shown = egui::Modal::new(egui::Id::unique("aviso")).show(ctx, |ui| {
             ui.set_width(440.0);
@@ -326,10 +339,12 @@ impl App {
             ui.add_space(10.0);
             ui.label(body);
             ui.add_space(14.0);
-            ui.checkbox(&mut self.modal_mute, "No volver a mostrar este aviso");
+            if !key.is_empty() {
+                ui.checkbox(&mut self.modal_mute, "No volver a mostrar este aviso");
+            }
             ui.add_space(10.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let risky_text = egui::RichText::new(risky).color(if key == "editar-binario" { ui.visuals().error_fg_color } else { ui.visuals().text_color() });
+                let risky_text = egui::RichText::new(risky).color(ui.visuals().error_fg_color);
                 if ui.button(risky_text).clicked() { answer = Some(true) }
                 let s = ui.button(safe);
                 // El teclado empieza en la opción segura: Intro la elige.
@@ -341,22 +356,22 @@ impl App {
             answer = Some(false); // Esc o clic fuera: lo seguro
         }
         let Some(yes) = answer else { return };
-        if self.modal_mute {
+        if self.modal_mute && !key.is_empty() {
             self.settings.muted.push(key.into());
             if let Err(e) = self.settings.save() {
                 self.toasts.error(&format!("No se pudieron guardar los ajustes: {e}"));
             }
         }
         match self.modal.take() {
-            Some(Modal::Binary(path, text, disk)) if yes => {
-                self.mark();
-                forja_config::remember(&mut self.settings.recent_files, &path);
-                self.docs.push(Doc::new(path, &text, disk, Some(Warn::Binary)));
-                self.active = self.docs.len() - 1;
+            Some(Modal::EditHex(path)) if yes => {
+                if let Some(h) = self.docs.iter_mut().find(|d| d.path == path).and_then(|d| d.hex.as_mut()) {
+                    h.editing = true;
+                }
             }
-            Some(Modal::EditBinary(path)) if yes => {
-                if let Some(d) = self.docs.iter_mut().find(|d| d.path == path) {
-                    d.readonly = None;
+            Some(Modal::NoHexBackup) if yes => {
+                self.settings.hex_no_backup = true;
+                if let Err(e) = self.settings.save() {
+                    self.toasts.error(&format!("No se pudieron guardar los ajustes: {e}"));
                 }
             }
             _ => {}

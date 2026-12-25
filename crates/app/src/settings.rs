@@ -222,6 +222,17 @@ impl App {
                     changed = true;
                 }
                 ui.add_space(8.0);
+                ui.strong("Visor hexadecimal");
+                let mut keep = !self.settings.hex_no_backup;
+                if ui.checkbox(&mut keep, "Antes de guardar el primer cambio de un binario, copiar el original en la carpeta de copias").changed() {
+                    if keep {
+                        self.settings.hex_no_backup = false;
+                        changed = true;
+                    } else {
+                        (self.modal, self.modal_mute) = (Some(Modal::NoHexBackup), false);
+                    }
+                }
+                ui.add_space(8.0);
                 ui.strong("Pendientes");
                 ui.horizontal(|ui| {
                     ui.label(format!("Además de {}:", crate::search_panel::TODO_WORDS.join(", ")));
@@ -252,7 +263,7 @@ impl App {
                 }
                 ui.add_space(8.0);
                 ui.strong("Avisos");
-                let names = [("binario", "Aviso al abrir un archivo binario"), ("editar-binario", "Aviso antes de editar un archivo binario")];
+                let names = [("editar-hex", "Aviso antes de editar un archivo en hexadecimal")];
                 let mut unmute = None;
                 for (key, name) in names {
                     ui.horizontal(|ui| {
