@@ -69,6 +69,13 @@ Esta guía está en la columna de la derecha; a la izquierda tienes el índice. 
 - Los `.log` se abren ya siguiéndose. Solo se lee lo nuevo, nunca el archivo entero otra vez; si se vacía o rota, se vuelve a leer desde el principio.
 - Un `.log` de más de 16 MB se abre solo con su final (los últimos 16 MB), en solo lectura y sin poder guardarlo, para no llenar la memoria.
 
+## Peticiones .http
+
+- En un archivo `.http` (o `.rest`) cada petición va separada de la siguiente con una línea `###`. Una petición es la línea `MÉTODO url` (o solo la url, que es un GET), sus cabeceras (`Nombre: valor`) y, tras una línea en blanco, el cuerpo. Las líneas que empiezan por `#` o `//` son comentarios.
+- **▶ Enviar**, al final de cada `###` y de la primera línea, manda la petición de debajo (en otro hilo; espera como mucho 30 s).
+- La respuesta sale en un panel a la derecha: estado, tiempo, cabeceras y cuerpo (el JSON, formateado), coloreado con el tema de código del editor. Se puede seleccionar y copiar. Al cerrar el panel se suelta la respuesta.
+- Aún no hay variables (`@nombre = valor`) ni entornos.
+
 ## Visor web
 
 - Ver › Visor web (o la paleta) abre un panel a la derecha con una página de verdad (WebView2, el motor de Edge que trae Windows): el `.html` activo, o lo que escribas en su caja de dirección (`localhost:3000`, una dirección de internet o la ruta de un archivo).

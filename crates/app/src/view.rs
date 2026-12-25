@@ -701,6 +701,7 @@ pub fn editor(
         if viewport.min.x > 0.0 {
             painter.vline(text_left, band.y_range(), vis.widgets.noninteractive.bg_stroke);
         }
+        let http = crate::http::is_http(&d.path);
         let now_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs() as i64);
         for (line, y, folded) in margin {
             // Cambios frente al último commit: barra verde (añadido) o azul (cambiado), triángulo rojo (borrado).
@@ -718,6 +719,19 @@ pub fn editor(
                     }
                 }
                 let _ = n;
+            }
+            // .http: «▶ Enviar» al final de cada `###` (encima de su petición) y de la primera línea.
+            if http && crate::http::is_lens(&rope.line(line).chars().take(3).collect::<String>(), line) {
+                let g = lay(ui, d, line, &font, fg, lh, char_w, cols, None, None);
+                let x = text_x + g.x(line_len(rope, line)) + char_w * 2.0;
+                let r = painter.text(pos2(x, y + lh * 0.5), Align2::LEFT_CENTER, format!("{} Enviar", ph::PLAY), hint_font(&font), vis.hyperlink_color);
+                let (hover, click) = ui.input(|i| (i.pointer.hover_pos().is_some_and(|p| r.contains(p)), i.pointer.primary_clicked()));
+                if hover {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    if click {
+                        d.send = Some(line);
+                    }
+                }
             }
             // Autor de la línea del cursor (git blame), en gris al final de la línea.
             if let (true, false, Some((_, b))) = (line == cur_line, d.dirty, &d.blame) {

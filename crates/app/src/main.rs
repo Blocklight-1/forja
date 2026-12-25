@@ -13,6 +13,7 @@ mod files;
 mod git;
 mod git_panel;
 mod csv_view;
+mod http;
 mod image_view;
 mod job;
 mod keys;
@@ -170,6 +171,8 @@ struct App {
     last_check: f64,
     /// Última vez que se miraron los registros que se siguen.
     follow_at: f64,
+    /// Panel de la respuesta de una petición .http.
+    http: Option<http::HttpPanel>,
     /// Aviso en el centro de la ventana (archivo binario) y su casilla «No volver a mostrar».
     modal: Option<Modal>,
     modal_mute: bool,
@@ -1067,6 +1070,21 @@ impl eframe::App for App {
             numbers: look.line_numbers,
             wrap: self.settings.wrap,
         };
+        // .http: «▶ Enviar» de la pestaña activa (del frame anterior) y el panel de la respuesta.
+        if let Some(d) = self.docs.get_mut(self.active) {
+            if let Some(line) = d.send.take() {
+                match http::request_at(&d.text.rope.to_string(), line) {
+                    Some(r) => self.http = Some(http::HttpPanel::start(r, self.lsp.wake.clone())),
+                    None => self.toasts.error("Debajo no hay ninguna petición («GET https://…»)"),
+                }
+            }
+        }
+        if let Some(h) = &mut self.http {
+            let close = egui::Panel::right("http").resizable(true).default_size(420.0).frame(panel_frame).show(ui, |ui| h.ui(ui, &self.hl, &opts.theme)).inner;
+            if close {
+                self.http = None; // se suelta la respuesta
+            }
+        }
         let central = if cards { card(editor_fill) } else { egui::Frame::central_panel(ui.style()).fill(editor_fill) };
         egui::CentralPanel::default().frame(central).show(ui, |ui| {
             if self.settings_open {

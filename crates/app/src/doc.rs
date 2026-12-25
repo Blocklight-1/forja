@@ -55,6 +55,8 @@ pub(crate) struct Doc {
     pub(crate) blame: Option<(Option<std::time::SystemTime>, crate::git::Blame)>,
     /// Seguir un registro (botón «Seguir»; de serie en los .log).
     pub(crate) follow: Option<Follow>,
+    /// .http: se pulsó «▶ Enviar» en esta línea.
+    pub(crate) send: Option<usize>,
 }
 
 /// Seguir un registro: cada medio segundo se lee lo que se ha añadido al final del archivo, y nada más.
@@ -215,7 +217,7 @@ impl Doc {
         let csv = crate::csv_view::is_csv(&path).then(Default::default);
         let follow = is_log(&path).then(|| Follow { on: true, len: file_len(&path), partial: false });
         let reveal = follow.as_ref().map(|_| (text.len(), text.len()));
-        Doc { path, text, readonly, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal, preview_text: None, changed: false, mtime, conflict: false, help: false, backup: None, seen: (0, 0.0), depths: vec![0], unit: 0, wrapped: None, image: None, pdf: None, csv, hints: vec![], hints_ver: u64::MAX, git_base: None, git_marks: (u64::MAX, vec![]), blame: None, follow }
+        Doc { path, text, readonly, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal, preview_text: None, changed: false, mtime, conflict: false, help: false, backup: None, seen: (0, 0.0), depths: vec![0], unit: 0, wrapped: None, image: None, pdf: None, csv, hints: vec![], hints_ver: u64::MAX, git_base: None, git_marks: (u64::MAX, vec![]), blame: None, follow, send: None }
     }
 
     /// Cursor principal de la vista de la izquierda.
