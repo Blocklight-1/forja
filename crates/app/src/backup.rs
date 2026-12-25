@@ -101,7 +101,7 @@ pub fn prune(root: &Path, days: u64, bytes: u64) {
     }
 }
 
-/// Fecha local legible de una versión, «21-12-2026 14:05».
+/// Fecha legible de una versión, «21-12-2026 14:05:09»: la hora local en Windows; en el resto, en UTC.
 pub fn when(ms: u64) -> String {
     let t = UNIX_EPOCH + Duration::from_millis(ms);
     #[cfg(windows)]
@@ -114,7 +114,23 @@ pub fn when(ms: u64) -> String {
             return format!("{:02}-{:02}-{} {:02}:{:02}:{:02}", local.wDay, local.wMonth, local.wYear, local.wHour, local.wMinute, local.wSecond);
         }
     }
-    format!("{ms}")
+    // shortcut: fuera de Windows va en UTC; para la hora local, leer la zona del sistema (p. ej. con el crate chrono).
+    let (days, secs) = ((ms / 1000) / 86_400, (ms / 1000) % 86_400);
+    let (y, m, d) = civil(days as i64);
+    format!("{d:02}-{m:02}-{y} {:02}:{:02}:{:02} UTC", secs / 3600, secs / 60 % 60, secs % 60)
+}
+
+/// Día, mes y año de un número de días desde 1970 (calendario gregoriano; algoritmo de H. Hinnant).
+fn civil(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
 #[cfg(test)]
@@ -125,6 +141,13 @@ mod tests {
         let d = std::env::temp_dir().join(name);
         let _ = fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn dates() {
+        assert_eq!(civil(0), (1970, 1, 1));
+        assert_eq!(civil(20_445), (2025, 12, 23));
+        assert_eq!(civil(11_016), (2000, 2, 29));
     }
 
     #[test]

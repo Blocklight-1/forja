@@ -433,8 +433,8 @@ impl App {
                 if web_page(&path) && item(ui, ph::GLOBE, "Abrir en el visor web", "") {
                     self.open_web(path.display().to_string());
                 }
-                if item(ui, ph::FOLDER_OPEN, "Mostrar en el Explorador", "") {
-                    let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+                if item(ui, ph::FOLDER_OPEN, "Mostrar en la carpeta", "") {
+                    reveal(&path);
                 }
             });
             if r.clicked() {
@@ -586,8 +586,17 @@ fn to_trash(p: &Path) -> io::Result<()> {
     }
 }
 
+/// En Linux, la papelera del escritorio con `gio trash` (GNOME, y casi todos los demás lo traen).
 #[cfg(not(windows))]
 fn to_trash(p: &Path) -> io::Result<()> {
-    // shortcut: fuera de Windows se borra del todo; si Forja llega a otros sistemas, usar su papelera.
-    if p.is_dir() { fs::remove_dir_all(p) } else { fs::remove_file(p) }
+    let out = std::process::Command::new("gio").arg("trash").arg(p).output()?;
+    if out.status.success() { Ok(()) } else { Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_owned())) }
+}
+
+/// Abre el gestor de archivos con `path` a la vista: marcado en Windows; en Linux, su carpeta.
+fn reveal(path: &Path) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+    #[cfg(not(windows))]
+    let _ = std::process::Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn();
 }

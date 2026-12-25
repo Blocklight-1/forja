@@ -29,7 +29,7 @@ Esta guía está en la columna de la derecha; a la izquierda tienes el índice. 
 - **Crear un archivo**: `Ctrl+N`, Archivo › Nuevo archivo… o el botón de la hoja con + en la cabecera del árbol. Escribe el nombre e Intro: se crea junto al archivo activo (o en la carpeta abierta) y se abre. Puede llevar carpetas: `src/nuevo.rs` crea también `src`.
 - **Crear una carpeta**: Archivo › Nueva carpeta… o el botón de la carpeta con + del árbol.
 - No se puede crear nada fuera de la carpeta abierta ni sobrescribir algo que ya existe: la caja dice por qué.
-- **Clic derecho en el árbol**: nuevo archivo o carpeta ahí mismo, renombrar (también vale escribir `otra/carpeta/nombre` para moverlo), mandar a la Papelera (pregunta antes y se recupera desde la Papelera de Windows), copiar la ruta entera o la relativa a la carpeta abierta y mostrarlo en el Explorador. Las pestañas de lo renombrado siguen abiertas con su nombre nuevo.
+- **Clic derecho en el árbol**: nuevo archivo o carpeta ahí mismo, renombrar (también vale escribir `otra/carpeta/nombre` para moverlo), mandar a la Papelera (pregunta antes y se recupera desde la Papelera de Windows), copiar la ruta entera o la relativa a la carpeta abierta y mostrarlo en su carpeta (el Explorador en Windows). Las pestañas de lo renombrado siguen abiertas con su nombre nuevo.
 - **Arrastrar a la ventana**: suelta archivos sobre Forja para abrirlos, o una carpeta para abrirla como proyecto.
 
 - Cada archivo abierto es una pestaña arriba del editor. Un punto en la pestaña indica cambios sin guardar.
