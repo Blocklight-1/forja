@@ -426,6 +426,7 @@ Estos son los de serie; se pueden cambiar en Ajustes › Atajos.
 - **Ajustes**: `%APPDATA%\forja\ajustes.json` (apariencia, diseños propios, proveedores, posición de la ventana, avisos silenciados, recientes y la sesión). Si el archivo se estropea, Forja arranca con los ajustes de fábrica y no lo sobrescribe hasta que guardes algo.
 - **Servidores de lenguaje propios**: `%APPDATA%\forja\lsp.toml`.
 - **Copias**: `%APPDATA%\forja\copias` (`sin-guardar` con lo no guardado y `historial` con las versiones de cada archivo).
+- **Modo portátil**: si junto a `forja.exe` hay una carpeta llamada `portable`, todo lo anterior (ajustes, conversaciones, extensiones, copias, datos del visor web) va dentro de ella en vez de a `%APPDATA%\forja`, y PDFium a `portable\cache`. Así Forja se lleva en un USB sin dejar nada en el equipo. Sin esa carpeta, todo sigue como siempre. Ajustes › Acerca de dice dónde están los datos.
 - **Claves de IA**: Administrador de credenciales de Windows, con nombres `forja/key/<proveedor>`. Se pueden ver o borrar desde el Panel de control.
 
 ## Problemas frecuentes

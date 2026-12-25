@@ -566,8 +566,35 @@ pub mod ext {
     }
 }
 
+/// Carpeta de los datos de Forja (ajustes, conversaciones, extensiones, copias): en modo portátil, la carpeta
+/// `portable` que hay junto al exe; si no, la del usuario (`%APPDATA%\forja` en Windows, `~/.config/forja` en Linux).
 pub fn dir() -> PathBuf {
-    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("forja")
+    portable(std::env::current_exe().ok().as_deref()).unwrap_or_else(|| {
+        #[cfg(windows)]
+        let base = std::env::var_os("APPDATA").map(PathBuf::from);
+        #[cfg(not(windows))]
+        let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")));
+        base.unwrap_or_else(std::env::temp_dir).join("forja")
+    })
+}
+
+/// Para lo que se puede volver a sacar (PDFium): en modo portátil, dentro de su carpeta; si no,
+/// `%LOCALAPPDATA%\forja` o `~/.cache/forja`.
+pub fn cache_dir() -> PathBuf {
+    if let Some(p) = portable(std::env::current_exe().ok().as_deref()) {
+        return p.join("cache");
+    }
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache")));
+    base.unwrap_or_else(std::env::temp_dir).join("forja")
+}
+
+/// Modo portátil: hay una carpeta `portable` junto al exe.
+pub fn portable(exe: Option<&std::path::Path>) -> Option<PathBuf> {
+    let d = exe?.parent()?.join("portable");
+    d.is_dir().then_some(d)
 }
 
 fn file() -> PathBuf {
@@ -625,5 +652,22 @@ mod tests {
         s.trusted.push("C:\\Dev\\proyecto".into());
         assert!(s.trusts(std::path::Path::new("c:\\dev\\proyecto\\app")) && !s.trusts(std::path::Path::new("C:\\dev\\proyecto2")));
         assert!(PRESETS.iter().any(|p| p.0 == "NVIDIA NIM" && p.2.starts_with("https://")));
+    }
+}
+
+#[cfg(test)]
+mod portable_tests {
+    use super::*;
+
+    #[test]
+    fn portable_only_with_its_folder() {
+        let tmp = std::env::temp_dir().join("forja-portatil");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let exe = tmp.join("forja.exe");
+        assert_eq!(portable(Some(&exe)), None);
+        fs::create_dir(tmp.join("portable")).unwrap();
+        assert_eq!(portable(Some(&exe)), Some(tmp.join("portable")));
+        fs::remove_dir_all(&tmp).unwrap();
     }
 }

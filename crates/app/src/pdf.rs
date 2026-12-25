@@ -29,7 +29,7 @@ pub fn library() -> Result<PathBuf, String> {
     #[cfg(windows)]
     {
         let (packed, name, hash) = PDFIUM;
-        let dir = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("forja");
+        let dir = forja_config::cache_dir();
         let path = dir.join(name);
         if fs::read(&path).is_ok_and(|d| sha256(&d) == hash) {
             return Ok(path);

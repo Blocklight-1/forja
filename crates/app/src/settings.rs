@@ -273,6 +273,12 @@ impl App {
             Page::About => {
                 ui.heading(format!("Forja {}", env!("CARGO_PKG_VERSION")));
                 ui.label("Editor de código en Rust. Icono y diseño propios.");
+                let data = forja_config::dir();
+                if forja_config::portable(std::env::current_exe().ok().as_deref()).is_some() {
+                    ui.label(format!("Modo portátil: ajustes, conversaciones y extensiones en {}", data.display()));
+                } else {
+                    ui.weak(format!("Datos de Forja en {}", data.display()));
+                }
                 ui.weak("Incluye software, fuentes (Archivo, Martian Mono, las de egui) e iconos (Phosphor, Seti) de terceros, todos con licencias libres que permiten usarlos y redistribuirlos citando a sus autores. Estos son sus avisos:");
                 ui.add_space(6.0);
                 let total = LICENSES.lines().count();

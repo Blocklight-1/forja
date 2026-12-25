@@ -1603,6 +1603,7 @@ dependencies = [
 name = "forja-lsp"
 version = "0.1.0"
 dependencies = [
+ "forja-config",
  "forja-tasks",
  "serde_json",
 ]

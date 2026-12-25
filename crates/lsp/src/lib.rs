@@ -753,7 +753,7 @@ pub fn project_root(path: &Path, folder: Option<&Path>) -> PathBuf {
     root.to_path_buf()
 }
 
-/// Qué servidor usa cada extensión. Valores de serie; `%APPDATA%\forja\lsp.toml` añade o cambia
+/// Qué servidor usa cada extensión. Valores de serie; `lsp.toml` en la carpeta de datos de Forja añade o cambia
 /// con líneas `extensión = "comando"`.
 const DEFAULTS: &[(&str, &str, &str)] = &[
     ("dart", "dart", "dart language-server --protocol=lsp"),
@@ -814,8 +814,8 @@ pub struct Lsp {
 impl Default for Lsp {
     fn default() -> Self {
         let mut table: HashMap<_, _> = DEFAULTS.iter().map(|(e, l, c)| (e.to_string(), (l.to_string(), c.to_string()))).collect();
-        let file = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("forja").join("lsp.toml"));
-        for (ext, cmd) in file.and_then(|f| std::fs::read_to_string(f).ok()).map(|s| parse_config(&s)).unwrap_or_default() {
+        let file = forja_config::dir().join("lsp.toml");
+        for (ext, cmd) in std::fs::read_to_string(file).ok().map(|s| parse_config(&s)).unwrap_or_default() {
             let lang = table.get(&ext).map_or(ext.clone(), |(l, _)| l.clone());
             table.insert(ext, (lang, cmd));
         }
@@ -884,7 +884,7 @@ impl Lsp {
         let project = key.1.file_name().unwrap_or_default().to_string_lossy().into_owned();
         Some(match self.servers.get_mut(&key) {
             None => format!("{name}: sin arrancar"),
-            Some(Err(e)) => format!("{name}: no se pudo arrancar ({e}). Añádelo al PATH o pon su ruta en %APPDATA%\\forja\\lsp.toml"),
+            Some(Err(e)) => format!("{name}: no se pudo arrancar ({e}). Añádelo al PATH o pon su ruta en lsp.toml, en la carpeta de datos de Forja"),
             Some(Ok(s)) => match (s.alive(), s.ready, s.busy()) {
                 (false, ..) => format!("{name}: se ha cerrado"),
                 (true, false, _) => format!("{name} ({project}): arrancando…"),

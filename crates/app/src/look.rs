@@ -38,11 +38,20 @@ pub fn colors(l: &Look, dark: bool) -> &Colors {
 }
 
 fn font_dirs() -> Vec<PathBuf> {
-    let mut v = vec![PathBuf::from(std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into())).join("Fonts")];
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        v.push(PathBuf::from(local).join(r"Microsoft\Windows\Fonts"));
+    #[cfg(windows)]
+    {
+        let mut v = vec![PathBuf::from(std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into())).join("Fonts")];
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            v.push(PathBuf::from(local).join(r"Microsoft\Windows\Fonts"));
+        }
+        v
     }
-    v
+    // shortcut: las carpetas de fuentes de siempre en Linux, sin preguntar a fontconfig.
+    #[cfg(not(windows))]
+    {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        vec!["/usr/share/fonts".into(), "/usr/local/share/fonts".into(), home.join(".local/share/fonts"), home.join(".fonts")]
+    }
 }
 
 /// Fuentes que se pueden elegir: las dos de Forja, la de egui y todas las instaladas en Windows.
