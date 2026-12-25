@@ -233,6 +233,13 @@ python = "pyright-langserver --stdio"
 - **Conflictos de un merge**: si un archivo tiene marcas `<<<<<<<` / `=======` / `>>>>>>>`, encima del editor aparece una barra para quedarse con lo de aquí, con lo que llega o con los dos, en el conflicto del cursor; la flecha va al siguiente. Se deshace con `Ctrl+Z`.
 - **Problemas de todo el proyecto**: el contador de errores y avisos de la barra de abajo es del archivo activo; un clic abre la lista de todos los archivos que han revisado los servidores de lenguaje (también los que no están abiertos, si el servidor los revisa), con el activo primero. Un clic en uno lleva a él.
 
+## Cuenta de GitHub
+
+- Debajo del panel Git, el apartado **GitHub** conecta tu cuenta con un **token personal**: el enlace abre la página de GitHub para crearlo (uno «clásico» con el permiso `repo`, o uno de grano fino con Contents y Administration en lectura y escritura). Pégalo y pulsa **Conectar**. Se guarda en el Administrador de credenciales de Windows; **Desconectar** lo borra.
+- **Publicar en GitHub**: crea el repositorio en tu cuenta (privado salvo que marques **Público**), lo añade como `origin` y sube la rama actual. Hace falta al menos un commit.
+- **Clonar uno de tus repositorios**: **Ver mis repositorios** trae la lista (los 100 últimos tocados), se filtra escribiendo y **Clonar** lo baja a la carpeta de **En** (de serie, junto a la carpeta abierta) y lo abre.
+- El token llega a git por variables de entorno solo para github.com: no queda en `.git/config` ni en la orden. Para subir cambios a repositorios que ya tienen remoto no hace falta: Push sigue igual.
+
 ## Chat con IA
 
 - `Ctrl+L` abre el chat. La primera vez pide añadir un proveedor: Ajustes › Modelos y API keys.

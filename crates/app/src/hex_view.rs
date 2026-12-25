@@ -204,6 +204,8 @@ impl HexView {
         let vis = ui.visuals().clone();
         let (weak, text, edited) = (vis.weak_text_color(), vis.text_color(), vis.warn_fg_color);
         let id = ui.make_persistent_id(("hex", &self.path));
+        // Sin un control con este id, egui suelta el foco en el frame siguiente: se apunta a mano.
+        ui.memory_mut(|m| m.interested_in_focus(id, ui.layer_id()));
         let focused = ui.memory(|m| m.has_focus(id));
         if focused && self.editing {
             let filter = egui::EventFilter { tab: false, horizontal_arrows: true, vertical_arrows: true, escape: false };
@@ -244,8 +246,8 @@ impl HexView {
         let mut used = HashSet::new();
         let mut area = egui::ScrollArea::both().id_salt("hex").auto_shrink(false);
         if let Some(o) = self.scroll_to.take() {
-            // Que la fila quede a la vista, con algo de margen arriba.
-            area = area.vertical_scroll_offset(((o / ROW).saturating_sub(4)) as f32 * rh);
+            // Que la fila quede a la vista, con algo de margen arriba (show_rows suma el espacio entre filas).
+            area = area.vertical_scroll_offset(((o / ROW).saturating_sub(4)) as f32 * (rh + ui.spacing().item_spacing.y));
         }
         area.show_rows(ui, rh, rows as usize, |ui, range| {
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
@@ -264,7 +266,8 @@ impl HexView {
                         let changed = self.edits.contains_key(&off);
                         if off == self.cursor {
                             let cell = egui::Rect::from_min_size(r.min, egui::vec2(2.2 * cw, rh));
-                            ui.painter().rect_filled(cell, 2.0, if self.editing && focused { vis.selection.bg_fill } else { vis.faint_bg_color });
+                            let fill = vis.selection.bg_fill;
+                            ui.painter().rect_filled(cell, 2.0, if self.editing && focused { fill } else { fill.gamma_multiply(0.4) });
                         }
                         let shown = match (off == self.cursor, self.nibble) {
                             (true, Some(hi)) => format!("{hi:X}_"),

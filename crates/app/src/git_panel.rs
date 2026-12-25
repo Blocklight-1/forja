@@ -107,6 +107,7 @@ impl App {
                     }
                 }
                 GitOut::Message(Err(e), _) => self.toasts.error(format!("No se pudo escribir el mensaje: {e}")),
+                GitOut::Hub(o) => self.hub_done(o),
             }
         }
     }

@@ -14,6 +14,7 @@ mod git;
 mod git_panel;
 mod csv_view;
 mod http;
+mod github;
 mod hex_view;
 mod image_view;
 mod job;
@@ -175,6 +176,8 @@ struct App {
     last_check: f64,
     /// Última vez que se miraron los registros que se siguen.
     follow_at: f64,
+    /// Cuenta de GitHub (apartado del panel Git).
+    hub: github::Hub,
     /// Panel de la respuesta de una petición .http.
     http: Option<http::HttpPanel>,
     /// Aviso en el centro de la ventana (archivo binario) y su casilla «No volver a mostrar».
@@ -331,6 +334,7 @@ enum GitOut {
     Log(PathBuf, Result<Vec<git::Commit>, String>),
     /// Mensaje de commit escrito por la IA; `true` si las diferencias se recortaron.
     Message(Result<String, String>, bool),
+    Hub(github::HubOut),
 }
 
 #[derive(Default)]
@@ -996,7 +1000,8 @@ impl eframe::App for App {
                 }
                 Tab::Git => {
                     parts::header(ui, ph::GIT_BRANCH, "Control de versiones", |_| {});
-                    self.git_panel(ui)
+                    self.git_panel(ui);
+                    self.github_ui(ui)
                 }
                 Tab::Outline => {
                     parts::header(ui, ph::TREE_STRUCTURE, "Esquema del archivo", |_| {});

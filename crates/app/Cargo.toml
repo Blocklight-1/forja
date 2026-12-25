@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+base64 = "0.23"
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links"] }
 egui-phosphor = "0.15"
 # Sin imágenes en la vista previa de Markdown: evita meter el decodificador de imágenes.
