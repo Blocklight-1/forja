@@ -67,6 +67,15 @@ impl App {
             Cmd::References => self.request(Req::References),
             Cmd::Wrap => self.settings.wrap = !self.settings.wrap,
             Cmd::Move(from, to) => self.move_path(&from, &to),
+            Cmd::QuickFix => self.request(Req::Actions),
+            Cmd::Symbols => self.palette = Some(Palette::new(Mode::Symbols, String::new())),
+            Cmd::Symbol(path, l, c) => {
+                self.mark();
+                self.open(path.clone());
+                if let Some(d) = self.docs.get_mut(self.active).filter(|d| d.path == path) {
+                    d.goto = Some(from_lsp(&d.text.rope, (l, c)));
+                }
+            }
             Cmd::Web => {
                 let page = self.docs.get(self.active).map(|d| d.path.clone()).filter(|p| web_page(p));
                 self.open_web(page.map_or("about:blank".into(), |p| p.display().to_string()));
@@ -94,6 +103,8 @@ impl App {
             (ph::CROSSHAIR, "Ir a definición", "F12", Cmd::Definition),
             (ph::LIST_MAGNIFYING_GLASS, "Buscar referencias", "Mayús+F12", Cmd::References),
             (ph::TEXT_ALIGN_LEFT, "Formatear documento", "Mayús+Alt+F", Cmd::Format),
+            (ph::LIGHTBULB, "Arreglos rápidos y refactorizaciones", "Ctrl+.", Cmd::QuickFix),
+            (ph::CODE, "Ir a un símbolo del proyecto", "Ctrl+T", Cmd::Symbols),
             (ph::MAGNIFYING_GLASS, "Buscar en el archivo", "Ctrl+F", Cmd::Find(false)),
             (ph::SWAP, "Reemplazar en el archivo", "Ctrl+H", Cmd::Find(true)),
             (ph::ARROW_RIGHT, "Ir a línea", "Ctrl+G", Cmd::Line(usize::MAX, 0)),
@@ -168,6 +179,27 @@ impl App {
                     Vec::new()
                 }
             }
+        } else if p.mode == Mode::Symbols {
+            // Se pregunta al servidor del archivo activo por lo escrito (cada vez que cambia).
+            if self.ws_symbols.0 != p.query {
+                self.ws_symbols = (p.query.clone(), vec![]);
+                let active = self.docs.get(self.active).map(|d| d.path.clone());
+                match active.as_ref().and_then(|a| self.lsp.get(a)) {
+                    Some(s) if !p.query.trim().is_empty() => s.workspace_symbols(&p.query),
+                    Some(_) => why = "Escribe el nombre de una clase, función…",
+                    None => why = "Abre un archivo con servidor de lenguaje para buscar sus símbolos",
+                }
+            }
+            let list = &self.ws_symbols.1;
+            list.iter()
+                .take(80)
+                .map(|s| {
+                    // Lo de fuera del proyecto (bibliotecas del lenguaje), solo con el nombre del archivo: su ruta no cabe.
+                    let rel = s.path.strip_prefix(&root).map_or_else(|_| s.path.file_name().unwrap_or_default().to_string_lossy().into_owned(), |r| r.display().to_string());
+                    let label = if s.container.is_empty() { format!("{}  {}", ph::CODE, s.name) } else { format!("{}  {}  ·  {}", ph::CODE, s.name, s.container) };
+                    (label, rel, Cmd::Symbol(s.path.clone(), s.pos.0, s.pos.1))
+                })
+                .collect()
         } else if p.mode == Mode::Line {
             // «120» o «120:8» (línea y columna, desde 1).
             let mut nums = p.query.split([':', ',']).map(|n| n.trim().parse::<usize>().ok());
@@ -213,6 +245,7 @@ impl App {
                     ui.set_width(width);
                     let hint = match p.mode {
                         Mode::Files => "Nombre del archivo",
+                        Mode::Symbols => "Símbolo del proyecto (clase, función…)",
                         Mode::Line => "Número de línea (y :columna)",
                         Mode::Rename | Mode::Move => "Nombre nuevo",
                         Mode::New(false) => "Nombre del archivo nuevo (también con carpetas: src/nuevo.rs)",

@@ -39,11 +39,18 @@ impl App {
             Req::Format => s.formatting(&d.path),
             Req::Rename(name) => s.rename(&d.path, pos, &name),
             Req::References => s.references(&d.path, pos),
+            Req::Actions => {
+                let sel = d.text.primary(0);
+                s.code_actions(&d.path, lsp_pos(&d.text.rope, sel.start()), lsp_pos(&d.text.rope, sel.end()));
+            }
+            Req::Signature => s.signature(&d.path, pos),
+            Req::Highlights => s.highlights(&d.path, pos),
         }
     }
 
     /// Aplica a cada archivo los cambios de un renombrado: en memoria si está abierto, en disco si no.
-    pub(crate) fn apply_rename(&mut self, changes: Vec<(PathBuf, Vec<forja_lsp::Edit>)>) {
+    /// Aplica cambios del servidor en varios archivos: los abiertos como un paso que se deshace, los demás en disco.
+    pub(crate) fn apply_changes(&mut self, changes: Vec<(PathBuf, Vec<forja_lsp::Edit>)>, what: &str) {
         let (mut files, mut edits) = (0, 0);
         for (path, list) in changes.into_iter().filter(|c| !c.1.is_empty()) {
             edits += list.len();
@@ -57,7 +64,7 @@ impl App {
                 }
             }
         }
-        self.toasts.add(format!("Renombrado: {edits} cambios en {files} archivos"));
+        self.toasts.add(format!("{what}: {edits} cambios en {files} archivos"));
     }
 
     /// Las referencias van a la lista de resultados de la barra lateral.
@@ -106,7 +113,44 @@ impl App {
                         self.hover.doc = Some((pos, text));
                     }
                 }
-                Event::Rename(changes) => self.apply_rename(changes),
+                Event::Rename(changes) => self.apply_changes(changes, "Cambios del servidor"),
+                Event::Actions(path, list) => {
+                    if list.is_empty() {
+                        self.toasts.add("No hay arreglos ni refactorizaciones aquí");
+                    } else if self.docs.get(self.active).is_some_and(|d| d.path == path) {
+                        self.actions = Some((path, list, 0));
+                    }
+                }
+                Event::Signature(path, at, label, active) => self.signature = Some((path, at.0, label, active)),
+                Event::Highlights(path, at, list) => {
+                    let Some(d) = self.docs.get(self.active).filter(|d| d.path == path) else { continue };
+                    if lsp_pos(&d.text.rope, d.cursor()) == at {
+                        self.occ.list = list.into_iter().map(|(a, b)| (from_lsp(&d.text.rope, a), from_lsp(&d.text.rope, b))).filter(|(a, b)| a < b).collect();
+                    }
+                }
+                Event::WorkspaceSymbols(query, mut list) => {
+                    if self.ws_symbols.0 == query {
+                        // Primero lo que empieza por lo escrito y lo del proyecto (el servidor da también los de sus bibliotecas).
+                        let (q, root) = (query.to_lowercase(), self.root.clone().unwrap_or_default());
+                        list.sort_by_key(|s| (!s.name.to_lowercase().starts_with(&q), !s.path.starts_with(&root), s.name.len()));
+                        self.ws_symbols.1 = list;
+                        (self.lsp.wake)(); // la paleta ya se dibujó en este frame: que vuelva a dibujarse con la lista
+                    }
+                }
+                Event::Hints(path, _, list) => {
+                    let Some(d) = self.docs.iter_mut().find(|d| d.path == path) else { continue };
+                    let r = &d.text.rope;
+                    let mut hints: Vec<_> = list
+                        .into_iter()
+                        .map(|(p, t)| {
+                            let c = from_lsp(r, p);
+                            let line = r.char_to_line(c);
+                            (line, c - r.line_to_char(line), t)
+                        })
+                        .collect();
+                    hints.sort_by_key(|h| (h.0, h.1));
+                    d.hints = hints;
+                }
                 Event::References(refs) => self.show_references(refs),
                 Event::Symbols(path, list) => {
                     if self.outline.key.0 == path {
@@ -300,21 +344,8 @@ impl App {
             ui.weak("Este archivo no tiene servidor de lenguaje, y el esquema sale de él.");
             return;
         }
-        if self.outline.key != key {
-            let now = ui.input(|i| i.time);
-            if now - self.outline.asked >= 0.5 {
-                if self.outline.key.0 != key.0 {
-                    self.outline.list.clear();
-                }
-                self.sync_lsp();
-                if let Some(s) = self.lsp.get(&key.0) {
-                    s.symbols(&key.0);
-                }
-                (self.outline.key, self.outline.asked) = (key, now);
-            } else {
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(0.5 - (now - self.outline.asked)));
-            }
-        }
+        let _ = key;
+        self.want_outline(ui.ctx());
         let list = &self.outline.list;
         if list.is_empty() {
             ui.weak("Sin símbolos (o el servidor aún no ha contestado).");

@@ -43,6 +43,9 @@ pub(crate) struct Doc {
     pub(crate) image: Option<crate::image_view::ImageView>,
     /// Es un PDF: se ve en su visor (con el motor en otro proceso) y nunca se guarda.
     pub(crate) pdf: Option<crate::pdf_view::PdfView>,
+    /// Pistas en línea del servidor (línea, columna, texto), ordenadas, y la versión del texto de la que son.
+    pub(crate) hints: Vec<(usize, usize, String)>,
+    pub(crate) hints_ver: u64,
 }
 
 pub(crate) fn mtime(path: &Path) -> Option<std::time::SystemTime> {
@@ -149,7 +152,7 @@ impl Doc {
     pub(crate) fn new(path: PathBuf, text: &str, disk: Disk, readonly: Option<Warn>) -> Doc {
         let mtime = mtime(&path);
         let text = Buffer::new(text);
-        Doc { path, text, readonly, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal: None, preview_text: None, changed: false, mtime, conflict: false, help: false, backup: None, seen: (0, 0.0), depths: vec![0], unit: 0, wrapped: None, image: None, pdf: None }
+        Doc { path, text, readonly, colors: Default::default(), wide: 0, disk, dirty: false, preview: false, goto: None, reveal: None, preview_text: None, changed: false, mtime, conflict: false, help: false, backup: None, seen: (0, 0.0), depths: vec![0], unit: 0, wrapped: None, image: None, pdf: None, hints: vec![], hints_ver: u64::MAX }
     }
 
     /// Cursor principal de la vista de la izquierda.

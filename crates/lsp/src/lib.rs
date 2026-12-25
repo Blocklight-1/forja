@@ -47,6 +47,24 @@ pub struct Symbol {
     pub kind: u8,
     pub depth: u8,
     pub pos: Pos,
+    /// Todo lo que ocupa (de la cabecera al final del cuerpo), para la ruta encima del editor.
+    pub range: (Pos, Pos),
+}
+
+/// Un arreglo rápido o refactorización (Ctrl+.): cambios que aplicar y, a veces, una orden del servidor.
+pub struct Action {
+    pub title: String,
+    pub edits: Vec<(PathBuf, Vec<Edit>)>,
+    pub command: Option<Value>,
+}
+
+/// Un símbolo de todo el proyecto (Ctrl+T).
+pub struct WorkspaceSymbol {
+    pub name: String,
+    pub kind: u8,
+    pub container: String,
+    pub path: PathBuf,
+    pub pos: Pos,
 }
 
 pub enum Event {
@@ -62,6 +80,14 @@ pub enum Event {
     Symbols(PathBuf, Vec<Symbol>),
     /// El servidor no pudo hacer lo pedido (p. ej. «no se puede renombrar esto»).
     Failed(String),
+    Actions(PathBuf, Vec<Action>),
+    /// Ayuda de parámetros: la firma y el tramo (en caracteres) del parámetro en el que se está.
+    Signature(PathBuf, Pos, String, Option<(usize, usize)>),
+    /// Otras apariciones del símbolo del cursor en el archivo.
+    Highlights(PathBuf, Pos, Vec<(Pos, Pos)>),
+    WorkspaceSymbols(String, Vec<WorkspaceSymbol>),
+    /// Pistas en línea (tipos, nombres de parámetros) de un tramo de líneas.
+    Hints(PathBuf, (u32, u32), Vec<(Pos, String)>),
 }
 
 #[derive(Clone, Copy)]
@@ -74,6 +100,13 @@ enum Kind {
     Rename,
     References,
     Symbols,
+    Actions,
+    Signature(Pos),
+    Highlights(Pos),
+    WorkspaceSymbols,
+    Hints((u32, u32)),
+    /// Respuesta que no se usa (executeCommand).
+    Ignore,
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -124,6 +157,12 @@ fn read_loop(out: ChildStdout, stdin: Arc<Mutex<ChildStdin>>, tx: Sender<Value>,
             let result = match msg["method"].as_str() {
                 Some("workspace/configuration") => {
                     json!(vec![Value::Null; msg["params"]["items"].as_array().map_or(0, |a| a.len())])
+                }
+                // Cambios que pide el servidor (al ejecutar un arreglo rápido): los aplica la ventana.
+                Some("workspace/applyEdit") => {
+                    tx.send(msg.clone()).ok()?;
+                    wake();
+                    json!({"applied": true})
                 }
                 _ => Value::Null,
             };
@@ -194,8 +233,13 @@ impl Server {
                     "rename": {},
                     "references": {},
                     "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
-                    "publishDiagnostics": {}
-                }
+                    "publishDiagnostics": {},
+                    "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports"]}}},
+                    "signatureHelp": {"signatureInformation": {"parameterInformation": {"labelOffsetSupport": true}}},
+                    "documentHighlight": {},
+                    "inlayHint": {}
+                },
+                "workspace": {"applyEdit": true, "symbol": {}, "executeCommand": {}}
             }
         });
         let id = server.id(Kind::Init, PathBuf::new());
@@ -288,6 +332,41 @@ impl Server {
         self.request(Kind::Symbols, path, "textDocument/documentSymbol", json!({"textDocument": {"uri": uri(path)}}));
     }
 
+    /// Arreglos y refactorizaciones para el tramo `start..end`, con los errores que caen en él.
+    pub fn code_actions(&mut self, path: &Path, start: Pos, end: Pos) {
+        let diags: Vec<Value> = self
+            .diagnostics(path)
+            .iter()
+            .filter(|d| d.start <= end && d.end >= start)
+            .map(|d| json!({"range": range(d.start, d.end), "severity": d.severity, "message": d.message}))
+            .collect();
+        let params = json!({"textDocument": {"uri": uri(path)}, "range": range(start, end), "context": {"diagnostics": diags}});
+        self.request(Kind::Actions, path, "textDocument/codeAction", params);
+    }
+
+    /// Ejecuta la orden de un arreglo (`{command, arguments}`); si cambia archivos, llegan como applyEdit.
+    pub fn execute(&mut self, command: &Value) {
+        let params = json!({"command": command["command"], "arguments": command["arguments"]});
+        self.request(Kind::Ignore, Path::new(""), "workspace/executeCommand", params);
+    }
+
+    pub fn signature(&mut self, path: &Path, pos: Pos) {
+        self.request(Kind::Signature(pos), path, "textDocument/signatureHelp", Self::at(path, pos));
+    }
+
+    pub fn highlights(&mut self, path: &Path, pos: Pos) {
+        self.request(Kind::Highlights(pos), path, "textDocument/documentHighlight", Self::at(path, pos));
+    }
+
+    pub fn workspace_symbols(&mut self, query: &str) {
+        self.request(Kind::WorkspaceSymbols, Path::new(query), "workspace/symbol", json!({"query": query}));
+    }
+
+    pub fn hints(&mut self, path: &Path, lines: (u32, u32)) {
+        let params = json!({"textDocument": {"uri": uri(path)}, "range": range((lines.0, 0), (lines.1 + 1, 0))});
+        self.request(Kind::Hints(lines), path, "textDocument/inlayHint", params);
+    }
+
     /// Lo que está haciendo el servidor (importar Gradle, indexar…), si hace algo.
     pub fn busy(&self) -> Option<&str> {
         self.progress.values().map(|p| p.1.as_str()).find(|s| !s.is_empty())
@@ -311,6 +390,10 @@ impl Server {
                     let text = progress_text(&title, v["message"].as_str().unwrap_or_default(), v["percentage"].as_u64());
                     self.progress.insert(token, (title, text));
                 }
+                continue;
+            }
+            if msg["method"] == "workspace/applyEdit" {
+                events.push(Event::Rename(workspace_edit(&msg["params"]["edit"])));
                 continue;
             }
             if msg["method"] == "textDocument/publishDiagnostics" {
@@ -379,6 +462,19 @@ impl Server {
                     events.push(Event::References(list.collect()));
                 }
                 Kind::Symbols => events.push(Event::Symbols(path, symbols(r))),
+                Kind::Actions => events.push(Event::Actions(path, actions(r))),
+                Kind::Signature(at) => {
+                    if let Some((label, active)) = signature(r) {
+                        events.push(Event::Signature(path, at, label, active));
+                    }
+                }
+                Kind::Highlights(at) => {
+                    let list = r.as_array().into_iter().flatten().map(|h| (pos(&h["range"]["start"]), pos(&h["range"]["end"])));
+                    events.push(Event::Highlights(path, at, list.collect()));
+                }
+                Kind::WorkspaceSymbols => events.push(Event::WorkspaceSymbols(path.to_string_lossy().into_owned(), workspace_symbols(r))),
+                Kind::Hints(lines) => events.push(Event::Hints(path, lines, hints(r))),
+                Kind::Ignore => {}
             }
         }
         events
@@ -433,7 +529,9 @@ fn symbols(r: &Value) -> Vec<Symbol> {
             let range = if s["selectionRange"].is_object() { &s["selectionRange"] } else { &s["location"]["range"] };
             let depth = depth + u8::from(s["containerName"].as_str().is_some_and(|c| !c.is_empty()));
             let name = s["name"].as_str().unwrap_or_default().to_owned();
-            out.push(Symbol { name, kind: s["kind"].as_u64().unwrap_or(0) as u8, depth, pos: pos(&range["start"]) });
+            let full = if s["range"].is_object() { &s["range"] } else { &s["location"]["range"] };
+            let range = (pos(&range["start"]), (pos(&full["start"]), pos(&full["end"])));
+            out.push(Symbol { name, kind: s["kind"].as_u64().unwrap_or(0) as u8, depth, pos: range.0, range: range.1 });
             walk(&s["children"], depth + 1, out);
         }
     }
@@ -443,6 +541,70 @@ fn symbols(r: &Value) -> Vec<Symbol> {
         out.sort_by_key(|s| s.pos); // la lista plana no tiene por qué venir en orden
     }
     out
+}
+
+fn range(a: Pos, b: Pos) -> Value {
+    json!({"start": {"line": a.0, "character": a.1}, "end": {"line": b.0, "character": b.1}})
+}
+
+/// Respuesta de codeAction: Command o CodeAction (con cambios, orden o las dos cosas).
+fn actions(r: &Value) -> Vec<Action> {
+    let list = r.as_array().into_iter().flatten();
+    list.map(|a| {
+        let title = a["title"].as_str().unwrap_or_default().to_owned();
+        let command = if a["command"].is_string() { Some(a.clone()) } else { a.get("command").filter(|c| c.is_object()).cloned() };
+        Action { title, edits: workspace_edit(&a["edit"]), command }
+    })
+    .collect()
+}
+
+/// Firma activa de signatureHelp y el tramo del parámetro activo dentro de ella (en caracteres).
+fn signature(r: &Value) -> Option<(String, Option<(usize, usize)>)> {
+    let sigs = r["signatures"].as_array()?;
+    let sig = sigs.get(r["activeSignature"].as_u64().unwrap_or(0) as usize).or(sigs.first())?;
+    let label = sig["label"].as_str()?.to_owned();
+    let n = sig["activeParameter"].as_u64().or(r["activeParameter"].as_u64()).unwrap_or(0) as usize;
+    let p = sig["parameters"].as_array().and_then(|ps| ps.get(n)).map(|p| &p["label"]);
+    let span = match p {
+        // [desde, hasta] en unidades UTF-16 de la firma.
+        Some(Value::Array(off)) => {
+            let units: Vec<u16> = label.encode_utf16().collect();
+            let at = |u: u64| String::from_utf16_lossy(&units[..(u as usize).min(units.len())]).chars().count();
+            Some((at(off[0].as_u64()?), at(off[1].as_u64()?)))
+        }
+        Some(Value::String(s)) => label.find(s.as_str()).map(|b| (label[..b].chars().count(), label[..b].chars().count() + s.chars().count())),
+        _ => None,
+    };
+    Some((label, span))
+}
+
+fn workspace_symbols(r: &Value) -> Vec<WorkspaceSymbol> {
+    let list = r.as_array().into_iter().flatten();
+    list.filter_map(|s| {
+        let loc = &s["location"];
+        Some(WorkspaceSymbol {
+            name: s["name"].as_str()?.to_owned(),
+            kind: s["kind"].as_u64().unwrap_or(0) as u8,
+            container: s["containerName"].as_str().unwrap_or_default().to_owned(),
+            path: path_of(loc["uri"].as_str()?)?,
+            pos: pos(&loc["range"]["start"]),
+        })
+    })
+    .collect()
+}
+
+/// Pistas en línea: la etiqueta es un texto o una lista de partes; con su relleno a cada lado.
+fn hints(r: &Value) -> Vec<(Pos, String)> {
+    let list = r.as_array().into_iter().flatten();
+    list.map(|h| {
+        let label = match &h["label"] {
+            Value::String(s) => s.clone(),
+            v => v.as_array().into_iter().flatten().filter_map(|p| p["value"].as_str()).collect(),
+        };
+        let pad = |k: &str| if h[k].as_bool() == Some(true) { " " } else { "" };
+        (pos(&h["position"]), format!("{}{label}{}", pad("paddingLeft"), pad("paddingRight")))
+    })
+    .collect()
 }
 
 fn pos(v: &Value) -> Pos {
@@ -776,7 +938,7 @@ mod tests {
                     Event::References(r) => refs = Some(r),
                     Event::Rename(r) => rename = Some(r),
                     Event::Symbols(_, l) => syms = Some(l),
-                    Event::Formatting(..) | Event::Failed(_) => {}
+                    _ => {}
                 }
             }
             if def.is_some() && comp.is_some() && hover.is_some() && refs.is_some() && rename.is_some() && syms.is_some() {
@@ -895,6 +1057,26 @@ mod tests {
     }
 
     #[test]
+    fn new_answers() {
+        let r = json!([
+            {"title": "Importar", "kind": "quickfix", "edit": {"changes": {"file:///C:/a.dart": [{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "import 'x';\n"}]}}},
+            {"title": "Ordenar", "command": "dart.sort", "arguments": [1]}
+        ]);
+        let a = actions(&r);
+        assert_eq!((a[0].title.as_str(), a[0].edits.len(), a[0].command.is_none()), ("Importar", 1, true));
+        assert_eq!(a[1].command.as_ref().unwrap()["command"], "dart.sort");
+        let sig = json!({"signatures": [{"label": "f(int ñu, String b)", "parameters": [{"label": [2, 8]}, {"label": "String b"}]}], "activeParameter": 1});
+        assert_eq!(signature(&sig), Some(("f(int ñu, String b)".into(), Some((10, 18)))));
+        let sig0 = json!({"signatures": [{"label": "g(a)", "parameters": [{"label": [2, 3]}]}]});
+        assert_eq!(signature(&sig0).unwrap().1, Some((2, 3)));
+        let h = json!([{"position": {"line": 1, "character": 4}, "label": ": int", "paddingLeft": false}, {"position": {"line": 2, "character": 0}, "label": [{"value": "x"}, {"value": ":"}], "paddingRight": true}]);
+        assert_eq!(hints(&h), vec![((1, 4), ": int".into()), ((2, 0), "x: ".into())]);
+        let ws = json!([{"name": "Foo", "kind": 5, "containerName": "lib", "location": {"uri": "file:///C:/a.dart", "range": {"start": {"line": 3, "character": 2}, "end": {"line": 3, "character": 5}}}}]);
+        let w = workspace_symbols(&ws);
+        assert_eq!((w[0].name.as_str(), w[0].pos, w[0].container.as_str()), ("Foo", (3, 2), "lib"));
+    }
+
+    #[test]
     fn symbols_in_both_shapes() {
         let tree = json!([{"name": "A", "kind": 5, "range": {}, "selectionRange": {"start": {"line": 1, "character": 6}},
             "children": [{"name": "f", "kind": 6, "selectionRange": {"start": {"line": 2, "character": 4}}}]}]);
@@ -917,3 +1099,5 @@ mod tests {
         }
     }
 }
+
+

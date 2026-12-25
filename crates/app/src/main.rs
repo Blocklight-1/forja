@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backup;
+mod assist;
 mod chat;
 mod disk;
 mod doc;
@@ -176,6 +177,15 @@ struct App {
     replace_job: Option<job::Job<io::Result<usize>>>,
     files_job: Option<job::Job<Vec<PathBuf>>>,
     git_jobs: Vec<job::Job<GitOut>>,
+    /// Arreglos rápidos ofrecidos (Ctrl+.) y el elegido; ayuda de parámetros; apariciones del símbolo del cursor;
+    /// símbolos del proyecto (Ctrl+T) de la última búsqueda.
+    actions: Option<(PathBuf, Vec<forja_lsp::Action>, usize)>,
+    /// Ayuda de parámetros: archivo, línea en la que se pidió, firma y parámetro activo.
+    signature: Option<(PathBuf, u32, String, Option<(usize, usize)>)>,
+    occ: assist::Occ,
+    /// Versión del texto activo y desde cuándo, para pedir las pistas en línea al dejar de escribir.
+    hint_wait: (u64, f64),
+    ws_symbols: (String, Vec<forja_lsp::WorkspaceSymbol>),
     /// Pestañas cerradas, la última al final (Ctrl+Mayús+T).
     closed: Vec<PathBuf>,
     history: Option<(PathBuf, Result<Vec<git::Commit>, String>)>,
@@ -307,6 +317,8 @@ enum Mode {
     Rename,
     /// Renombrar o mover el archivo o carpeta de `new_in`.
     Move,
+    /// Símbolos de todo el proyecto (Ctrl+T).
+    Symbols,
 }
 
 /// Barra de buscar y reemplazar dentro del archivo (Ctrl+F, Ctrl+H).
@@ -352,6 +364,10 @@ enum Cmd {
     Split,
     Wrap,
     Move(PathBuf, PathBuf),
+    QuickFix,
+    Symbols,
+    /// Ir a un símbolo del proyecto: archivo y posición LSP.
+    Symbol(PathBuf, u32, u32),
     Web,
     Rename(String),
     References,
@@ -414,6 +430,9 @@ enum Req {
     Format,
     Rename(String),
     References,
+    Actions,
+    Signature,
+    Highlights,
 }
 
 /// Documentación al pasar el ratón: dónde está el ratón, desde cuándo y lo que ha contestado el servidor.
@@ -541,6 +560,7 @@ impl eframe::App for App {
         self.chat_events();
         self.sync_lsp();
         self.handle_lsp();
+        self.action_keys(ctx);
         self.popup_keys(ctx);
         self.snip_keys(ctx);
         // Atajos antes que la paleta: si la abren, se dibuja ya en este frame y no se pierde la primera tecla.
@@ -652,6 +672,8 @@ impl eframe::App for App {
                     if item(ui, ph::BRACKETS_CURLY, "Autocompletar", "Ctrl+Espacio") { self.request(Req::Completion) }
                     if item(ui, ph::PENCIL_SIMPLE, "Renombrar símbolo", "F2") { self.start_rename() }
                     if item(ui, ph::TEXT_ALIGN_LEFT, "Formatear documento", "Mayús+Alt+F") { self.request(Req::Format) }
+                    if item(ui, ph::LIGHTBULB, "Arreglos rápidos…", "Ctrl+.") { self.exec(Cmd::QuickFix) }
+                    if item(ui, ph::CODE, "Ir a un símbolo del proyecto…", "Ctrl+T") { self.exec(Cmd::Symbols) }
                 });
                 if ui.button("Chat").on_hover_text("Chat con el modelo que elijas (Ctrl+L)").clicked() {
                     self.chat.open = !self.chat.open;
@@ -1039,6 +1061,8 @@ impl eframe::App for App {
                 ui.data_mut(|m| m.insert_temp(egui::Id::NULL.with(view::FOCUS), true));
                 (self.zone_req, self.zone) = (None, Some(Zone::Editor));
             }
+            self.breadcrumb(ui);
+            let occ = self.docs.get(self.active).filter(|d| d.path == self.occ_path()).map_or(vec![], |_| self.occ.list.clone());
             let (marks, current) = self.find.as_ref().map_or((&[][..], None), |f| (&f.hits[..], f.hits.get(f.current).copied()));
             let marks = marks.to_vec();
             if let Some(d) = self.docs.get_mut(self.active).filter(|d| d.help) {
@@ -1061,14 +1085,14 @@ impl eframe::App for App {
                     });
                     if j == active {
                         let d = &mut self.docs[active];
-                        let out = editor(&mut c[0], d, &self.hl, &diags, &opts, &marks, current, 0);
-                        editor(&mut c[1], d, &self.hl, &[], &opts, &[], None, 1);
+                        let out = editor(&mut c[0], d, &self.hl, &diags, &opts, &marks, current, &occ, 0);
+                        editor(&mut c[1], d, &self.hl, &[], &opts, &[], None, &[], 1);
                         out
                     } else {
                         let (a, b) = if active < j { let (x, y) = self.docs.split_at_mut(j); (&mut x[active], &mut y[0]) } else { let (x, y) = self.docs.split_at_mut(active); (&mut y[0], &mut x[j]) };
-                        let out = editor(&mut c[0], a, &self.hl, &diags, &opts, &marks, current, 0);
+                        let out = editor(&mut c[0], a, &self.hl, &diags, &opts, &marks, current, &occ, 0);
                         let diags_b = self.lsp.get(&b.path).map(|s| s.diagnostics(&b.path).to_vec()).unwrap_or_default();
-                        editor(&mut c[1], b, &self.hl, &diags_b, &opts, &[], None, 1);
+                        editor(&mut c[1], b, &self.hl, &diags_b, &opts, &[], None, &[], 1);
                         out
                     }
                 });
@@ -1083,7 +1107,7 @@ impl eframe::App for App {
                 }
                 let out = if is_md && d.preview {
                     ui.columns(2, |c| {
-                        let out = editor(&mut c[0], d, &self.hl, &diags, &opts, &marks, current, 0);
+                        let out = editor(&mut c[0], d, &self.hl, &diags, &opts, &marks, current, &occ, 0);
                         let len = d.text.rope.len_bytes();
                         // El texto se copia solo cuando cambia, no en cada frame.
                         if len <= PREVIEW_MAX && d.preview_text.as_ref().is_none_or(|(v, _, _)| *v != d.text.version) {
@@ -1102,7 +1126,7 @@ impl eframe::App for App {
                         out
                     })
                 } else {
-                    editor(ui, d, &self.hl, &diags, &opts, &marks, current, 0)
+                    editor(ui, d, &self.hl, &diags, &opts, &marks, current, &occ, 0)
                 };
                 cursor_rect = Some(out.0);
                 typed = out.1;
@@ -1111,6 +1135,7 @@ impl eframe::App for App {
         });
 
         self.hover_ui(ctx, hovered);
+        self.assist(ctx, cursor_rect, typed);
         if !self.docs.is_empty() {
             self.logo = None; // la textura del logo solo hace falta en la bienvenida
         }

@@ -156,6 +156,15 @@ python = "pyright-langserver --stdio"
 - **Formatear**: `Mayús+Alt+F`.
 - En proyectos Gradle o Maven con varios módulos, Forja busca la raíz del proyecto por sus archivos (settings.gradle, pom.xml…) y arranca un solo servidor para todo.
 
+### Más ayuda del servidor de lenguaje
+
+- **Arreglos rápidos**: `Ctrl+.` (o Código › Arreglos rápidos) sobre un error o un trozo de código abre la lista de lo que el servidor sabe arreglar o reorganizar (quitar un import sin usar, añadir el que falta, extraer una función…). Se elige con ↑↓ e Intro o con un clic; `Esc` la cierra.
+- **Ayuda de parámetros**: al escribir `(` o `,` en una llamada aparece encima la firma de la función, con el parámetro en el que estás subrayado. Se quita al cerrar el paréntesis, al cambiar de línea o con `Esc`.
+- **Pistas en línea**: en gris y más pequeñas, dentro del código, lo que el servidor deduce: tipos de variables y nombres de parámetros. Solo están para leer; al escribir se quitan un momento y vuelven al parar (en archivos de hasta 5000 líneas).
+- **Símbolos del proyecto**: `Ctrl+T` busca clases, funciones… en todo el proyecto (primero lo que empieza por lo escrito y lo tuyo antes que lo de las bibliotecas). Intro lleva a él.
+- **Ruta encima del editor**: archivo › clase › función en la que está el cursor; un clic en cada parte lleva a ella.
+- **Otras apariciones**: con el cursor quieto sobre un nombre, se marcan sus otros usos en el archivo.
+
 ## Terminal y tareas
 
 - `Ctrl+J` muestra u oculta el panel de abajo. Si no hay ninguna terminal, abre una de PowerShell. El `+` abre otra.
@@ -373,6 +382,8 @@ Su `Cargo.toml` lleva `crate-type = ["cdylib"]` en `[lib]`. Se compila con `carg
 | `Mayús+F12` | Referencias |
 | `Alt+←` / `Alt+→` | Atrás / adelante |
 | `F2` | Renombrar símbolo |
+| `Ctrl+.` | Arreglos rápidos |
+| `Ctrl+T` | Ir a un símbolo del proyecto |
 | `Ctrl+Espacio` | Autocompletar |
 | `Mayús+Alt+F` | Formatear documento |
 | `Ctrl+Mayús+D` | Dividir el editor |

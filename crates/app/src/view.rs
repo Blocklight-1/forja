@@ -194,7 +194,38 @@ fn lay(ui: &egui::Ui, d: &Doc, line: usize, font: &FontId, plain: Color32, lh: f
     if b < text.len() || text.is_empty() {
         push(&mut job, &text[b..], fmt(plain, false, false));
     }
+    // Pistas en línea: un hueco antes del carácter de su columna (se pinta encima, en `editor`). Así las columnas
+    // y los clics siguen cuadrando con el texto.
+    let i0 = d.hints.partition_point(|h| h.0 < line);
+    for (_, col, hint) in d.hints[i0..].iter().take_while(|h| h.0 == line).filter(|h| (c0..=c1).contains(&h.1)) {
+        let w = hint_width(ui, hint, font);
+        let at = egui::text::ByteIndex(text.char_indices().nth(col - c0).map_or(text.len(), |(i, _)| i));
+        match job.sections.iter().position(|s| s.byte_range.contains(&at)) {
+            Some(i) if job.sections[i].byte_range.start == at => job.sections[i].leading_space += w,
+            Some(i) => {
+                let mut second = job.sections[i].clone();
+                (second.byte_range.start, second.leading_space) = (at, w);
+                job.sections[i].byte_range.end = at;
+                job.sections.insert(i + 1, second);
+            }
+            None => {
+                let mut end = job.sections.last().cloned().unwrap_or_else(|| egui::text::LayoutSection { leading_space: 0.0, wrap_indent: 0.0, byte_range: egui::text::ByteIndex(0)..egui::text::ByteIndex(0), format: fmt(plain, false, false) });
+                (end.byte_range, end.leading_space) = (egui::text::ByteIndex(text.len())..egui::text::ByteIndex(text.len()), w);
+                job.sections.push(end);
+            }
+        }
+    }
     Row { g: ui.fonts_mut(|f| f.layout_job(job)), c0, len: c1 - c0, cw }
+}
+
+/// Letra de las pistas en línea: algo menor que la del código.
+fn hint_font(font: &FontId) -> FontId {
+    FontId::new(font.size * 0.85, font.family.clone())
+}
+
+/// Ancho del hueco de una pista: su texto más un poco de margen a cada lado.
+fn hint_width(ui: &egui::Ui, hint: &str, font: &FontId) -> f32 {
+    ui.fonts_mut(|f| f.layout_no_wrap(hint.to_owned(), hint_font(font), Color32::WHITE).size().x) + 6.0
 }
 
 /// Teclas del editor. `true` si cambió el texto o algún cursor.
@@ -291,6 +322,7 @@ pub fn editor(
     opts: &Opts,
     marks: &[(usize, usize)],
     current: Option<(usize, usize)>,
+    occ: &[(usize, usize)],
     pane: u8,
 ) -> (Rect, bool, Option<usize>) {
     let v = pane as usize;
@@ -562,6 +594,12 @@ pub fn editor(
                 Rect::from_min_max(pos2(x0, y), pos2(x_of(b.min(sb) - ls).max(x0 + min), y + lh))
             };
 
+            // Otras apariciones del símbolo del cursor, debajo de la selección.
+            for &(a, b) in occ.iter().filter(|o| o.0 <= sb && o.1 > sa) {
+                let r = span(a, b, 2.0);
+                painter.rect_filled(r, 2.0, vis.selection.bg_fill.gamma_multiply(0.7));
+                painter.rect_stroke(r, 2.0, Stroke::new(1.0, vis.selection.bg_fill), egui::StrokeKind::Inside);
+            }
             for s in sels.iter().filter(|s| !s.is_empty() && s.start() <= sb && s.end() > sa) {
                 let mut r = span(s.start(), s.end(), 0.0);
                 if s.end() > le && last_seg {
@@ -583,6 +621,15 @@ pub fn editor(
                 painter.rect_stroke(span(p, p + 1, 4.0), 1.0, Stroke::new(1.0, weak), egui::StrokeKind::Inside);
             }
             painter.galley(pos2(text_x + g.x(g.c0) - off, y), g.g.clone(), fg);
+            // Pistas en línea, en el hueco que les deja `lay`, con un fondo suave.
+            let i0 = d.hints.partition_point(|h| h.0 < line);
+            for (_, col, hint) in d.hints[i0..].iter().take_while(|h| h.0 == line).filter(|h| (s0..=s1).contains(&h.1)) {
+                let w = hint_width(ui, hint, &font);
+                let x = x_of(*col) - w;
+                let r = Rect::from_min_size(pos2(x + 1.0, y + lh * 0.12), vec2(w - 2.0, lh * 0.76));
+                painter.rect_filled(r, 3.0, vis.faint_bg_color);
+                painter.text(r.center(), Align2::CENTER_CENTER, hint, hint_font(&font), weak);
+            }
 
             // Errores: subrayado y el mensaje al pasar el ratón.
             for (a, b, diag) in diag_spans.iter().filter(|(a, b, _)| *a <= sb && *b > sa) {
