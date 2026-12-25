@@ -273,6 +273,10 @@ pub struct Settings {
     pub recent_files: Vec<PathBuf>,
     /// Carpeta y pestañas al cerrar, para reabrirlas.
     pub session: Session,
+    /// Las pestañas de cada carpeta (solo de las recientes), para reabrirlas al volver a ella.
+    pub projects: HashMap<PathBuf, Session>,
+    /// Al abrir Forja sin nada en la orden: la última carpeta con sus pestañas (si no, la bienvenida).
+    pub open_last: bool,
     /// Carpetas de confianza (y todo lo que hay dentro). En las demás, modo restringido.
     pub trusted: Vec<PathBuf>,
     /// Extensiones instaladas pero desactivadas, por nombre.
@@ -295,6 +299,8 @@ pub struct Session {
     pub root: Option<PathBuf>,
     pub files: Vec<PathBuf>,
     pub active: usize,
+    /// Dónde estaba el cursor en cada archivo de `files`, en caracteres.
+    pub cursors: Vec<usize>,
 }
 
 /// Pone `p` el primero de la lista de recientes (sin repetirlo) y deja como mucho 10.

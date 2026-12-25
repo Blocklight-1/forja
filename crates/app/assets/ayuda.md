@@ -15,8 +15,9 @@ Esta guía está en la columna de la derecha; a la izquierda tienes el índice. 
 ## Bienvenida y sesión
 
 - Sin pestañas abiertas, el centro muestra la **bienvenida**: abrir carpeta o archivo, la guía, las carpetas y archivos recientes (un clic los abre) y los atajos principales.
-- Al cerrar Forja se guardan la carpeta y las pestañas abiertas. La próxima vez que la abras **sin nada más**, vuelven tal cual.
-- Si abres Forja con un archivo (doble clic en él, «Abrir con», o `forja.exe archivo`), se abre solo ese archivo, sin la sesión anterior. Con una carpeta, solo esa carpeta.
+- **Cada carpeta recuerda su sesión**: sus pestañas, la activa y dónde estaba el cursor en cada una. Al abrir otra carpeta, las pestañas de la anterior se guardan y se cierran (las que tienen cambios sin guardar se quedan abiertas) y vuelven las de la nueva. Se recuerdan las de las 10 carpetas recientes.
+- Al abrir Forja **sin nada más** sale la bienvenida; en Ajustes › General se puede cambiar a «la última carpeta, con sus pestañas».
+- Si abres Forja con un archivo (doble clic en él, «Abrir con», o `forja.exe archivo`), se abre solo ese archivo. Con una carpeta, esa carpeta con sus pestañas.
 - Con el lateral vacío (sin carpeta), sus dos botones abren una carpeta (`Ctrl+Mayús+O`) o un archivo (`Ctrl+O`).
 
 ## Avisos y la campana
@@ -361,7 +362,7 @@ Su `Cargo.toml` lleva `crate-type = ["cdylib"]` en `[lib]`. Se compila con `carg
 ## Ajustes
 
 - `Ctrl+,` abre Ajustes. La caja **Buscar en Ajustes** encuentra una opción por su nombre («números», «barra», «API key»…) y un clic lleva a su página.
-- **General**: guardar automáticamente, ajuste de línea, autor de cada línea (git blame), avisar de versiones nuevas (desactivado de serie; mira una vez al abrir Forja) y los avisos silenciados.
+- **General**: guardar automáticamente, ajuste de línea, autor de cada línea (git blame), qué sale al abrir Forja sin nada (la bienvenida o la última carpeta), avisar de versiones nuevas (desactivado de serie; mira una vez al abrir Forja) y los avisos silenciados.
 - **Atajos**: cada orden de Forja con su atajo. Un clic en el atajo y luego la combinación nueva lo cambia (`Esc` cancela, `Retroceso` lo deja sin atajo); si otra orden lo usaba, se le quita y se avisa. **De serie** lo devuelve. Los menús y la paleta enseñan siempre el atajo vigente. Los del propio editor (`Ctrl+D`, `Ctrl+/`, `Alt+↑`…) van aparte, en **Editor**, y solo valen con el editor enfocado.
 
 ## Atajos de teclado

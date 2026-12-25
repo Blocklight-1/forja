@@ -301,12 +301,51 @@ impl App {
         }
     }
 
+    /// Las pestañas de ahora, con su cursor, para guardarlas.
+    pub(crate) fn snapshot(&self) -> forja_config::Session {
+        let docs: Vec<&Doc> = self.docs.iter().filter(|d| !d.help).collect();
+        let active = self.docs.get(self.active).and_then(|a| docs.iter().position(|d| d.path == a.path)).unwrap_or(0);
+        forja_config::Session {
+            root: self.root.clone(),
+            files: docs.iter().map(|d| d.path.clone()).collect(),
+            active,
+            cursors: docs.iter().map(|d| d.text.primary(0).head).collect(),
+        }
+    }
+
+    /// Reabre las pestañas guardadas (las que aún existen), cada una con su cursor.
+    pub(crate) fn restore(&mut self, s: &forja_config::Session) {
+        for (i, f) in s.files.iter().enumerate().filter(|(_, f)| f.is_file()) {
+            self.show(f.clone());
+            if let (Some(&c), Some(d)) = (s.cursors.get(i), self.docs.iter_mut().find(|d| d.path == *f)) {
+                d.goto = Some(c.min(d.text.len()));
+            }
+        }
+        let want = s.files.get(s.active);
+        self.active = self.docs.iter().position(|d| Some(&d.path) == want).unwrap_or(self.docs.len().saturating_sub(1));
+    }
+
+    /// Abre una carpeta. Al cambiar de una a otra, la de antes guarda sus pestañas y se cierran las que no tienen
+    /// cambios (las que sí, se quedan: no se pierde nada); luego vuelven las que tenía la nueva.
     pub(crate) fn set_root(&mut self, dir: PathBuf) {
+        let switching = self.root.as_ref() != Some(&dir);
+        if let Some(old) = self.root.clone().filter(|_| switching) {
+            let s = self.snapshot();
+            self.settings.projects.insert(old, s);
+            for i in (0..self.docs.len()).rev() {
+                if !self.docs[i].dirty && !self.docs[i].help {
+                    self.close(i);
+                }
+            }
+        }
         forja_config::remember(&mut self.settings.recent_folders, &dir);
         self.dirs.clear();
-        self.root = Some(dir);
+        self.root = Some(dir.clone());
         self.search.hits.clear();
         self.git_refresh();
+        if let Some(s) = self.settings.projects.get(&dir).cloned().filter(|_| switching) {
+            self.restore(&s);
+        }
     }
 
     pub(crate) fn open_folder_dialog(&mut self) {

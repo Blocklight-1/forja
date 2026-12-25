@@ -222,6 +222,10 @@ impl App {
                     changed = true;
                 }
                 ui.add_space(8.0);
+                ui.strong("Al abrir Forja sin nada");
+                changed |= ui.radio_value(&mut self.settings.open_last, false, "La bienvenida").changed();
+                changed |= ui.radio_value(&mut self.settings.open_last, true, "La última carpeta, con sus pestañas").changed();
+                ui.add_space(8.0);
                 ui.strong("Versiones");
                 if UPDATES_REPO.is_empty() {
                     ui.add_enabled(false, egui::Checkbox::new(&mut self.settings.check_updates, "Avisar en la campana si hay una versión nueva"))

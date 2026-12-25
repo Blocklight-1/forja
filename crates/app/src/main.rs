@@ -86,7 +86,8 @@ fn main() -> eframe::Result {
                     }
                 });
             }
-            // Con un archivo o carpeta en la orden, solo eso; si no, la carpeta y las pestañas de la última vez.
+            // Con un archivo o carpeta en la orden, solo eso; si no, la bienvenida o (Ajustes › General) la carpeta
+            // y las pestañas de la última vez. La recuperación de lo no guardado, siempre.
             // `--prueba-larga <segundos>`: la sesión de siempre y el ciclo de uso de soak.rs.
             let soak = std::env::args().nth(1).filter(|a| a == "--prueba-larga").and_then(|_| std::env::args().nth(2)?.parse::<f64>().ok());
             app.soak = soak.map(soak::Soak::new);
@@ -94,13 +95,16 @@ fn main() -> eframe::Result {
                 if arg.is_dir() { app.set_root(arg) } else { app.open(arg) }
             } else {
                 let s = std::mem::take(&mut app.settings.session);
-                if let Some(root) = s.root.filter(|r| r.is_dir()) {
-                    app.set_root(root);
+                if app.settings.open_last || soak.is_some() {
+                    match s.root.clone().filter(|r| r.is_dir()) {
+                        Some(root) => {
+                            // Ajustes de antes del hito 14: la sesión aún no estaba en `projects`.
+                            app.settings.projects.entry(root.clone()).or_insert(s);
+                            app.set_root(root);
+                        }
+                        None => app.restore(&s),
+                    }
                 }
-                for f in s.files.into_iter().filter(|f| f.is_file()) {
-                    app.show(f);
-                }
-                app.active = s.active.min(app.docs.len().saturating_sub(1));
                 // shortcut: solo al abrir sin archivo en la orden; con dos Forja abiertas a la vez, la segunda recuperaría lo de la primera.
                 app.recover();
                 (app.back, app.fwd) = Default::default();
@@ -517,9 +521,12 @@ impl eframe::App for App {
         if let Some(p) = self.hwnd.and_then(placement::get) {
             self.settings.window = Some(p);
         }
-        let files: Vec<PathBuf> = self.docs.iter().filter(|d| !d.help).map(|d| d.path.clone()).collect();
-        let active = self.docs.get(self.active).and_then(|a| files.iter().position(|f| *f == a.path)).unwrap_or(0);
-        self.settings.session = forja_config::Session { root: self.root.clone(), files, active };
+        self.settings.session = self.snapshot();
+        if let Some(root) = self.root.clone() {
+            self.settings.projects.insert(root, self.settings.session.clone());
+        }
+        let recent = &self.settings.recent_folders;
+        self.settings.projects.retain(|p, _| recent.contains(p));
         if let Err(e) = self.settings.save() {
             eprintln!("No se pudieron guardar la sesión y la ventana: {e}");
         }
