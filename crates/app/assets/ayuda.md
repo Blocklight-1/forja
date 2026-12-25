@@ -358,7 +358,16 @@ Su `Cargo.toml` lleva `crate-type = ["cdylib"]` en `[lib]`. Se compila con `carg
 - En el árbol de archivos, ↑ y ↓ se mueven, → abre una carpeta y ← la cierra o sube a la de arriba. Intro abre el archivo.
 - Forja funciona con lectores de pantalla: el editor les da las líneas visibles con el cursor y la selección.
 
+## Ajustes
+
+- `Ctrl+,` abre Ajustes. La caja **Buscar en Ajustes** encuentra una opción por su nombre («números», «barra», «API key»…) y un clic lleva a su página.
+- **General**: guardar automáticamente, ajuste de línea, autor de cada línea (git blame), avisar de versiones nuevas (desactivado de serie; mira una vez al abrir Forja) y los avisos silenciados.
+- **Atajos**: cada orden de Forja con su atajo. Un clic en el atajo y luego la combinación nueva lo cambia (`Esc` cancela, `Retroceso` lo deja sin atajo); si otra orden lo usaba, se le quita y se avisa. **De serie** lo devuelve. Los menús y la paleta enseñan siempre el atajo vigente. Los del propio editor (`Ctrl+D`, `Ctrl+/`, flechas…) son fijos.
+
 ## Atajos de teclado
+
+Estos son los de serie; se pueden cambiar en Ajustes › Atajos.
+
 
 | Atajo | Qué hace |
 |---|---|

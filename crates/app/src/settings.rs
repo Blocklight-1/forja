@@ -150,7 +150,8 @@ impl App {
     /// Ajustes en el centro de la ventana, en lugar del editor.
     pub(crate) fn settings_ui(&mut self, ui: &mut egui::Ui) {
         let mut page = self.page.take().unwrap_or_else(|| Page::Look(look::Page::new(&self.settings, ui.visuals().dark_mode, self.hl.extra_names())));
-        ui.horizontal(|ui| {
+        // Partida en varias filas si la ventana es estrecha: si no, lo último (buscar, Cerrar) se queda fuera.
+        ui.horizontal_wrapped(|ui| {
             ui.heading("Ajustes");
             ui.add_space(16.0);
             if ui.selectable_label(matches!(page, Page::General), "General").clicked() {
