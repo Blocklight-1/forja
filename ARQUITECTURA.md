@@ -249,6 +249,14 @@ Pendiente tras el hito 14:
 - Atajos: los básicos del editor (flechas, Inicio/Fin, deshacer, seleccionar todo) siguen fijos.
 - Lo de antes que sigue: tabuladores y caracteres anchos al partir con el ajuste de línea, pistas en línea hasta 5000 líneas, paréntesis de colores en cadenas, gestos sin probar (selección en columna, soltar archivos), repositorio para el aviso de versiones, Linux sin compilar.
 
+## Publicación en GitHub (decidido en entrevista el 26-12-2026)
+
+- Repositorio **público** `forja` en la cuenta Blocklight-1; el aviso de versión nueva mira ahí (`UPDATES_REPO`).
+- Se sube el código, ARQUITECTURA.md (sin rutas del equipo), los guiones de prueba y medición, las extensiones de ejemplo con sus .wasm, README «bonito» con capturas, CONTRIBUTING con plantillas para avisar de fallos, CHANGELOG por hitos y compilación automática (GitHub Actions, Windows). El exe va en Releases.
+- No se suben los PROMPT_HITO_*.md ni CLAUDE.md: se borran de toda la historia (que se sube completa, con sus commits) y quedan en `.gitignore`. Antes, rama de respaldo `respaldo-antes-de-publicar` con la historia original.
+- Licencia **PolyForm Noncommercial 1.0.0**: uso y cambios libres, no comercial. No obliga a que los cambios sigan con la misma licencia (se aceptó así; CC BY-NC-SA sí lo hacía, pero no es para software). CONTRIBUTING lleva una cláusula para que el autor pueda licenciar las aportaciones también con otras condiciones (por ejemplo, una licencia comercial).
+- Fallos: al correo pepelacor847@gmail.com o con el formulario de GitHub.
+
 ## Notas
 
 - **Cuenta de GitHub (contemplado el 21-12-2026; hecha en el hito 14 con token personal).** Subir cambios (push) a GitHub ya funciona sin nada nuevo: Git para Windows trae Git Credential Manager, que pide el inicio de sesión en el navegador la primera vez y guarda el permiso en el Administrador de credenciales. Lo que falta es lo que necesita la API de GitHub: **crear el repositorio en GitHub** desde Forja («Publicar en GitHub»: crea el repo, añade el remoto y hace push) y **clonar uno de tus repos** de una lista. Cómo: iniciar sesión con el flujo de dispositivo de GitHub (Forja enseña un código, se escribe en github.com/login/device y GitHub da un token), guardado en el Administrador de credenciales como las API keys; para ese flujo hace falta registrar una «OAuth App» de Forja en GitHub (gratis, la registra el usuario una vez) o, más simple, pegar un token personal. Coste: unas 200–300 líneas, 0 MB de RAM y 0 MB de exe (reqwest y el Administrador de credenciales ya están dentro). Conclusión: merece la pena si se quiere publicar o clonar sin salir de Forja; si solo se suben cambios a repos que ya existen, no hace falta nada.
