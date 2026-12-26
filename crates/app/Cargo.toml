@@ -9,12 +9,12 @@ eframe = { version = "0.38.1", default-features = false, features = ["accesskit"
 egui-phosphor = "0.15"
 # Sin imágenes en la vista previa de Markdown: evita meter el decodificador de imágenes.
 egui_commonmark = { version = "0.27.0", default-features = false, features = ["pulldown_cmark"] }
-forja-agent = { version = "0.1.0", path = "../agent" }
-forja-config = { version = "0.1.0", path = "../config" }
-forja-core = { version = "0.1.0", path = "../core" }
-forja-lsp = { version = "0.1.0", path = "../lsp" }
+forja-agent = { path = "../agent" }
+forja-config = { path = "../config" }
+forja-core = { path = "../core" }
+forja-lsp = { path = "../lsp" }
 forja-syntax = { path = "../syntax" }
-forja-tasks = { version = "0.1.0", path = "../tasks" }
+forja-tasks = { path = "../tasks" }
 getrandom = "0.4"
 ignore = "0.4.35"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp", "ico", "webp"] }

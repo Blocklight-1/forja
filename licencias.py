@@ -1,6 +1,6 @@
 # Regenera la lista de crates y sus licencias en crates/app/assets/licencias.txt.
 # Se queda con lo escrito a mano (fuentes, iconos, gramáticas) y rehace lo de enmedio con `cargo metadata`.
-# Uso: py licencias.py   (con el cargo de ..\_rust en el PATH, como en compilar.ps1)
+# Uso: py licencias.py   (con cargo en el PATH)
 import json, os, subprocess, sys
 from collections import defaultdict
 

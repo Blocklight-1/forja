@@ -448,7 +448,7 @@ const SEARCH: &[(&str, &str)] = &[
 /// A dónde se mandan los fallos.
 pub(crate) const BUGS_EMAIL: &str = "pepelacor847@gmail.com";
 
-pub(crate) const UPDATES_REPO: &str = "";
+pub(crate) const UPDATES_REPO: &str = "Blocklight-1/forja";
 
 /// `true` si la versión `latest` («v0.2.0» o «0.2.0») es más nueva que `current`.
 pub(crate) fn newer(latest: &str, current: &str) -> bool {

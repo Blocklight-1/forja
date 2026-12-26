@@ -1,0 +1,15 @@
+name: Sugerencia
+description: Una idea para mejorar Forja
+labels: [mejora]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Qué te gustaría
+      description: Qué quieres hacer y por qué hoy cuesta.
+    validations:
+      required: true
+  - type: textarea
+    id: como
+    attributes:
+      label: Cómo lo imaginas

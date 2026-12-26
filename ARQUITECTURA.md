@@ -187,7 +187,7 @@ Pendiente tras el hito 13:
 
 ## Hito 14 (decidido en entrevista el 25-12-2026, hecho el 25 y 26-12-2026)
 
-El prompt para hacerlo está en `PROMPT_HITO_14.md`. Orden, de lo más usado a diario a lo menos:
+Orden, de lo más usado a diario a lo menos:
 
 1. **↑↓ por filas y atajos del editor**: con el ajuste de línea, ↑↓ van fila a fila. Los atajos del propio editor (Ctrl+D, Ctrl+/, Alt+↑↓…) pasan a Ajustes › Atajos como los demás.
 2. **Una sesión por proyecto**: cada carpeta recuerda sus pestañas, la activa y dónde estaba el cursor. Al abrir Forja sin nada, de serie la **bienvenida**; en Ajustes › General se puede cambiar a «la última carpeta».
@@ -262,4 +262,4 @@ Pendiente tras el hito 14:
 - **Cuenta de GitHub (contemplado el 21-12-2026; hecha en el hito 14 con token personal).** Subir cambios (push) a GitHub ya funciona sin nada nuevo: Git para Windows trae Git Credential Manager, que pide el inicio de sesión en el navegador la primera vez y guarda el permiso en el Administrador de credenciales. Lo que falta es lo que necesita la API de GitHub: **crear el repositorio en GitHub** desde Forja («Publicar en GitHub»: crea el repo, añade el remoto y hace push) y **clonar uno de tus repos** de una lista. Cómo: iniciar sesión con el flujo de dispositivo de GitHub (Forja enseña un código, se escribe en github.com/login/device y GitHub da un token), guardado en el Administrador de credenciales como las API keys; para ese flujo hace falta registrar una «OAuth App» de Forja en GitHub (gratis, la registra el usuario una vez) o, más simple, pegar un token personal. Coste: unas 200–300 líneas, 0 MB de RAM y 0 MB de exe (reqwest y el Administrador de credenciales ya están dentro). Conclusión: merece la pena si se quiere publicar o clonar sin salir de Forja; si solo se suben cambios a repos que ya existen, no hace falta nada.
 
 - Cada crate añade sus dependencias con `cargo add` al llegar a su hito; los crates vacíos son la estructura prevista.
-- Se compila con el Rust de `..\_rust` usando `compilar.ps1`.
+- Se compila con `compilar.ps1` (cargo del PATH, o un Rust guardado en `..\_rust`).
