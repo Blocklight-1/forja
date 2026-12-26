@@ -22,8 +22,32 @@ fn client(secs: u64) -> Option<reqwest::blocking::Client> {
     reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(secs)).user_agent("forja").build().ok()
 }
 
-/// La última versión publicada, si es más nueva que esta. Bloquea: en otro hilo.
-pub(crate) fn check() -> Option<Release> {
+/// `forja --mirar-version`: escribe la versión nueva, si la hay («versión», y si trae exe, su URL y su huella).
+pub(crate) fn print_check() {
+    if let Some(r) = check() {
+        let (url, sha) = r.asset.unwrap_or_default();
+        println!("{}\t{url}\t{sha}", r.version);
+    }
+}
+
+/// Mira la versión en un proceso aparte (`--mirar-version`): lo que carga HTTPS (TLS y sus librerías, ~1 MB) se va
+/// con él y no se queda en Forja. Bloquea: en otro hilo.
+pub(crate) fn check_apart() -> Option<Release> {
+    let exe = std::env::current_exe().ok()?;
+    let mut c = std::process::Command::new(exe);
+    c.arg("--mirar-version");
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
+    let out = c.output().ok()?;
+    let line = String::from_utf8(out.stdout).ok()?;
+    let mut f = line.trim().split('\t');
+    let version = f.next().filter(|v| !v.is_empty())?.to_owned();
+    let asset = f.next().zip(f.next()).filter(|(u, s)| !u.is_empty() && !s.is_empty()).map(|(u, s)| (u.to_owned(), s.to_owned()));
+    Some(Release { version, asset })
+}
+
+/// La última versión publicada, si es más nueva que esta. Bloquea.
+fn check() -> Option<Release> {
     let url = format!("https://api.github.com/repos/{UPDATES_REPO}/releases/latest");
     let body = client(15)?.get(url).send().ok()?.error_for_status().ok()?.text().ok()?;
     parse(&body, env!("CARGO_PKG_VERSION"))

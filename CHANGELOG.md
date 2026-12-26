@@ -2,6 +2,18 @@
 
 Forja crece por hitos. Cada uno se cierra midiendo la memoria: si sube, no sale.
 
+## v0.15.0 (hito 15) — diciembre de 2026
+
+- **Se instala y se actualiza sola**: la primera vez ofrece instalarse en tu usuario (menú Inicio, «Abrir con» y desinstalar desde Configuración › Aplicaciones, sin administrador). Cuando sale una versión nueva, la campana ofrece **Actualizar**: la baja, comprueba su huella y pregunta si reiniciar. Tus ajustes no se tocan.
+- **Guía de la primera vez**: aspecto, instalar, añadir una IA y abrir una carpeta. Se puede saltar.
+- **Errores que se entienden**: una frase normal («no hay permiso», «otro programa lo tiene abierto»…) y **Ver detalles** con el texto técnico para copiarlo.
+- **Si Forja se cierra de golpe**, al volver enseña qué falló (sin tus archivos ni claves) y puedes mandarlo por correo o como aviso en GitHub. Si dos arranques seguidos no llegan a abrirse, el siguiente es un **arranque seguro** sin extensiones.
+- **Más rápida**: cada frame con un archivo de código tarda unas 40 veces menos (antes buscaba en el disco en cada frame) y los archivos grandes se abren antes.
+- **Barra de título oscura** con el modo oscuro.
+- **Menos ruido**: «Seguir» solo encima de `.log` y `.txt` (en los demás, Ver › Seguir el archivo), la ruta solo si el archivo está en una subcarpeta y avisos más cortos en la barra de estado.
+- **Arreglos**: guardar en hexadecimal ya no congela la ventana; seguir un registro no llena el deshacer; el ajuste de línea cuenta bien tabuladores y caracteres anchos; las celdas de CSV con saltos de línea ya no parten la fila.
+- **Linux, experimental**: se compila y pasa los tests en GitHub, sin probar aún en una ventana.
+
 ## Hito 14 — diciembre de 2026
 
 - **Con el ajuste de línea, ↑↓ van fila a fila**, como se ven.

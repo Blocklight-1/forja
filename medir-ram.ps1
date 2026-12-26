@@ -13,7 +13,7 @@ foreach ($exe in $Exes) {
         Remove-Item -Recurse -Force $ad -ErrorAction SilentlyContinue
         New-Item -ItemType Directory -Force "$ad\forja" | Out-Null
         $p = ($proj -replace '\\', '/')
-        Set-Content -Encoding utf8 "$ad\forja\ajustes.json" "{`"window`":$($ventanas[$v]),`"trusted`":[`"$p`"],`"open_last`":true,`"session`":{`"root`":`"$p`",`"files`":[`"$p/a.rs`"],`"active`":0}}"
+        Set-Content -Encoding utf8 "$ad\forja\ajustes.json" "{`"muted`":[`"instalar`"],`"window`":$($ventanas[$v]),`"trusted`":[`"$p`"],`"open_last`":true,`"session`":{`"root`":`"$p`",`"files`":[`"$p/a.rs`"],`"active`":0}}"
         $env:APPDATA = $ad
         $proc = Start-Process $exe -PassThru
         Start-Sleep 6

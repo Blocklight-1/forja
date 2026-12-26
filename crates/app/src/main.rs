@@ -74,6 +74,10 @@ fn main() -> eframe::Result {
     if args.len() == 4 && args[1] == "--pdf-clave" {
         std::process::exit(pdf::rekey_worker(Path::new(&args[2]), Path::new(&args[3])));
     }
+    if args.len() == 2 && args[1] == "--mirar-version" {
+        update::print_check();
+        std::process::exit(0);
+    }
     if args.len() == 2 && args[1] == "--desinstalar" {
         std::process::exit(install::uninstall());
     }
@@ -107,7 +111,7 @@ fn main() -> eframe::Result {
             if !app.settings.no_updates && std::env::args().nth(1).is_none_or(|a| !a.starts_with("--")) {
                 let (slot, wake) = (app.update.clone(), app.lsp.wake.clone());
                 std::thread::spawn(move || {
-                    if let Some(v) = update::check() {
+                    if let Some(v) = update::check_apart() {
                         *slot.lock().unwrap() = Some(v);
                         wake();
                     }
