@@ -121,7 +121,7 @@ impl HttpPanel {
         match &self.result {
             None => {}
             Some(Err(e)) => {
-                ui.colored_label(ui.visuals().error_fg_color, format!("No se pudo enviar: {e}"));
+                crate::parts::error_label(ui, "No se pudo enviar", &e.to_string());
             }
             Some(Ok(res)) => {
                 ui.add_space(4.0);

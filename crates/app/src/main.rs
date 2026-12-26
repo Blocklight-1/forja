@@ -726,6 +726,10 @@ impl eframe::App for App {
                     if item(ui, ph::GAUGE, "Consumo (memoria de cada parte)", "") { self.usage.open = true }
                     let blame = if self.settings.blame { "Autor de cada línea (git blame): sí" } else { "Autor de cada línea (git blame): no" };
                     if item(ui, ph::USER, blame, "") { self.exec(Cmd::Blame) }
+                    if let Some(d) = self.docs.get_mut(self.active) {
+                        let on = d.follow.as_ref().is_some_and(|f| f.on);
+                        if item(ui, ph::ARROW_LINE_DOWN, if on { "Dejar de seguir el archivo" } else { "Seguir el archivo" }, "") { set_follow(d, !on, &mut self.toasts) }
+                    }
                     if item(ui, ph::TEXT_ALIGN_LEFT, if self.settings.wrap { "Quitar el ajuste de línea" } else { "Ajustar las líneas largas" }, "Alt+Z") { self.exec(Cmd::Wrap) }
                     ui.separator();
                     if item(ui, ph::PALETTE, "Apariencia", "Ctrl+,") { self.exec(Cmd::Look) }
@@ -840,7 +844,7 @@ impl eframe::App for App {
             if trust {
                 self.settings.trusted.extend(self.root.clone());
                 if let Err(e) = self.settings.save() {
-                    self.toasts.error(format!("No se pudieron guardar los ajustes: {e}"));
+                    self.toasts.fail("No se pudieron guardar los ajustes", e);
                 }
                 self.toasts.add("Carpeta de confianza: modo restringido desactivado");
             }
@@ -1037,7 +1041,7 @@ impl eframe::App for App {
         if let Some(url) = self.web_req.take() {
             match web::Web::new(frame, &url) {
                 Ok(w) => self.web = Some(w),
-                Err(e) => self.toasts.error(e),
+                Err(e) => self.toasts.fail("No se pudo abrir el visor web", e),
             }
         }
         if self.web.is_some() {
@@ -1230,19 +1234,11 @@ impl eframe::App for App {
                         d.csv = Some(Default::default());
                     }
                     let mut on = d.follow.as_ref().is_some_and(|f| f.on);
+                    // De serie solo en registros y textos; en los demás, desde Ver › Seguir el archivo.
+                    let loggy = d.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("log") || e.eq_ignore_ascii_case("txt"));
                     let tip = "Seguir el archivo: va leyendo lo que se añade al final (un registro, por ejemplo) y baja hasta ahí. Mientras, en solo lectura";
-                    if ui.toggle_value(&mut on, format!("{} Seguir", ph::ARROW_LINE_DOWN)).on_hover_text(tip).changed() {
-                        let partial = d.follow.as_ref().is_some_and(|f| f.partial);
-                        if on && d.dirty {
-                            self.toasts.error("Guarda antes los cambios: al seguir el archivo se lee del disco");
-                        } else if on {
-                            // Desde lo que hay en disco ahora: lo de antes ya está en la pestaña.
-                            d.follow = Some(doc::Follow { on, len: doc::file_len(&d.path), partial });
-                            d.reveal = Some((d.text.len(), d.text.len()));
-                        } else {
-                            d.follow = partial.then_some(doc::Follow { on, len: 0, partial });
-                            d.mtime = doc::mtime(&d.path);
-                        }
+                    if (loggy || on) && ui.toggle_value(&mut on, format!("{} Seguir", ph::ARROW_LINE_DOWN)).on_hover_text(tip).changed() {
+                        set_follow(d, on, &mut self.toasts);
                     }
                     if d.follow.as_ref().is_some_and(|f| f.partial) {
                         ui.weak("Archivo enorme: solo el final, en solo lectura");
@@ -1329,6 +1325,21 @@ impl eframe::App for App {
 }
 
 /// Entrada de menú con su icono y, a la derecha y atenuado, su atajo.
+/// Empieza o deja de seguir el archivo de la pestaña (botón «Seguir» y Ver › Seguir el archivo).
+fn set_follow(d: &mut Doc, on: bool, toasts: &mut parts::Toasts) {
+    let partial = d.follow.as_ref().is_some_and(|f| f.partial);
+    if on && d.dirty {
+        toasts.error("Guarda antes los cambios: al seguir el archivo se lee del disco");
+    } else if on {
+        // Desde lo que hay en disco ahora: lo de antes ya está en la pestaña.
+        d.follow = Some(doc::Follow { on, len: doc::file_len(&d.path), partial });
+        d.reveal = Some((d.text.len(), d.text.len()));
+    } else {
+        d.follow = partial.then_some(doc::Follow { on, len: 0, partial });
+        d.mtime = doc::mtime(&d.path);
+    }
+}
+
 fn item(ui: &mut egui::Ui, icon: &str, text: &str, keys: &str) -> bool {
     let b = egui::Button::new(format!("{icon}  {text}")).shortcut_text(keys::label(keys));
     ui.add(b).clicked()

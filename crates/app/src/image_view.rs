@@ -55,7 +55,7 @@ impl ImageView {
         let (tex, real) = match self.tex.as_ref().unwrap() {
             Ok((t, real)) => (t.clone(), *real),
             Err(e) => {
-                ui.colored_label(ui.visuals().error_fg_color, format!("No se pudo abrir la imagen: {e}"));
+                crate::parts::error_label(ui, "No se pudo abrir la imagen", &e.to_string());
                 return;
             }
         };

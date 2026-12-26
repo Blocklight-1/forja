@@ -197,6 +197,12 @@ pub fn apply(ctx: &egui::Context, s: &Settings) {
         Mode::Dark => egui::ThemePreference::Dark,
         Mode::System => egui::ThemePreference::System,
     });
+    // La barra de título la pinta el sistema: se le pide el mismo modo que Forja (en Windows, DWM).
+    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(match s.mode {
+        Mode::Light => egui::SystemTheme::Light,
+        Mode::Dark => egui::SystemTheme::Dark,
+        Mode::System => egui::SystemTheme::SystemDefault,
+    }));
     ctx.set_zoom_factor(s.look.zoom);
 }
 

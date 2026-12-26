@@ -288,7 +288,7 @@ impl PdfView {
         }
         self.password_ui(ui);
         if let Some(e) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, e);
+            crate::parts::error_label(ui, "No se pudo abrir el PDF", e);
             if self.doc.is_none() {
                 return;
             }

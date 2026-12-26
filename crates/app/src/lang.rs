@@ -60,7 +60,7 @@ impl App {
             } else if let Ok((mut text, disk, None)) = disk::read(&path) {
                 forja_lsp::apply_edits(&mut text, &list);
                 if let Err(e) = disk::write(&path, &text, disk) {
-                    self.toasts.error(&format!("No se pudo escribir {}: {e}", path.display()));
+                    self.toasts.fail(format!("No se pudo escribir {}", path.display()), e);
                 }
             }
         }

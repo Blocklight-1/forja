@@ -66,7 +66,7 @@ Esta guía está en la columna de la derecha; a la izquierda tienes el índice. 
 
 ## Seguir un registro
 
-- El botón **Seguir**, encima del editor, va leyendo lo que se añade al final del archivo (cada medio segundo) y baja hasta ahí. Mientras sigue, el archivo está en solo lectura; otro clic lo para.
+- El botón **Seguir**, encima del editor en los `.log` y `.txt` (en los demás, **Ver › Seguir el archivo**), va leyendo lo que se añade al final del archivo (cada medio segundo) y baja hasta ahí. Mientras sigue, el archivo está en solo lectura; otro clic lo para.
 - Los `.log` se abren ya siguiéndose. Solo se lee lo nuevo, nunca el archivo entero otra vez; si se vacía o rota, se vuelve a leer desde el principio.
 - Un `.log` de más de 16 MB se abre solo con su final (los últimos 16 MB), en solo lectura y sin poder guardarlo, para no llenar la memoria.
 

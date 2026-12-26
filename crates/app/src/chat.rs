@@ -43,7 +43,7 @@ impl App {
                 Ok((t, _, None)) if t.len() <= ATTACH_MAX => prompt += &format!("Archivo adjunto: {}\n```\n{t}\n```\n\n", f.display()),
                 Ok((t, _, None)) => self.toasts.error(format!("{} no se adjunta: ocupa {} KB y el máximo son {} KB", f.display(), t.len() / 1024, ATTACH_MAX / 1024)),
                 Ok(_) => self.toasts.error(format!("{} no se adjunta: no es texto", f.display())),
-                Err(e) => self.toasts.error(format!("{} no se adjunta: {e}", f.display())),
+                Err(e) => self.toasts.fail(format!("{} no se adjunta", f.display()), e),
             }
         }
         prompt += &text;
@@ -70,7 +70,7 @@ impl App {
         let msgs = self.chat.msgs.iter().map(|(w, t)| (who(w).to_owned(), t.clone())).collect();
         let chat = chats::Chat { provider: provider.clone(), model: model.clone(), msgs };
         if let Err(e) = chats::save(file, &chat) {
-            self.toasts.error(format!("No se pudo guardar la conversación: {e}"));
+            self.toasts.fail("No se pudo guardar la conversación", e);
         }
     }
 
@@ -78,7 +78,7 @@ impl App {
     pub(crate) fn chat_open(&mut self, file: PathBuf) {
         let chat = match chats::load(&file) {
             Ok(c) => c,
-            Err(e) => return self.toasts.error(format!("No se pudo abrir la conversación: {e}")),
+            Err(e) => return self.toasts.fail("No se pudo abrir la conversación", e),
         };
         let msgs: Vec<(Who, String)> = chat
             .msgs
@@ -120,7 +120,7 @@ impl App {
                 None => fs::remove_file(&path),
             };
             if let Err(e) = r {
-                self.toasts.error(&format!("No se pudo deshacer {}: {e}", path.display()));
+                self.toasts.fail(format!("No se pudo deshacer {}", path.display()), e);
             }
         }
         self.reload_clean();
@@ -244,7 +244,7 @@ impl App {
                 match fs::remove_file(&f) {
                     Ok(()) if self.chat.saved.as_ref() == Some(&f) => self.chat.saved = None,
                     Ok(()) => {}
-                    Err(e) => self.toasts.error(format!("No se pudo borrar la conversación: {e}")),
+                    Err(e) => self.toasts.fail("No se pudo borrar la conversación", e),
                 }
             }
         }

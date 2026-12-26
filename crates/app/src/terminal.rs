@@ -13,7 +13,7 @@ impl App {
                 self.term = self.procs.len() - 1;
                 self.term_open = true;
             }
-            Err(e) => self.toasts.error(&format!("No se pudo lanzar {cmd}: {e}")),
+            Err(e) => self.toasts.fail(format!("No se pudo lanzar {cmd}"), e),
         }
     }
 
@@ -73,7 +73,7 @@ impl App {
                 (self.term, self.term_open) = (self.procs.len() - 1, true);
                 self.zone_req = Some(Zone::Terminal);
             }
-            Err(e) => self.toasts.error(format!("No se pudo abrir la terminal: {e}")),
+            Err(e) => self.toasts.fail("No se pudo abrir la terminal", e),
         }
     }
 

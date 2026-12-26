@@ -20,25 +20,25 @@ impl App {
             let dir = base.join(name);
             match ext::manifest(&dir) {
                 Some(Ok(m)) => self.exts.push((name.clone(), m)),
-                Some(Err(e)) => self.toasts.error(format!("Extensión {name}: {e}")),
+                Some(Err(e)) => self.toasts.fail(format!("Extensión {name}"), e),
                 None => {}
             }
             for t in forja_syntax::vscode::themes(&dir) {
                 match t {
                     Ok(t) => themes.push(t),
-                    Err(e) => self.toasts.error(format!("Extensión {name}: no se pudo leer un tema: {e}")),
+                    Err(e) => self.toasts.fail(format!("Extensión {name}: no se pudo leer un tema"), e),
                 }
             }
             for s in forja_syntax::vscode::snippets(&dir) {
                 match s {
                     Ok(s) => snips.push(s),
-                    Err(e) => self.toasts.error(format!("Extensión {name}: no se pudieron leer sus snippets: {e}")),
+                    Err(e) => self.toasts.fail(format!("Extensión {name}: no se pudieron leer sus snippets"), e),
                 }
             }
             for g in forja_syntax::vscode::grammars(&dir, &exts_of) {
                 match g {
                     Ok(g) => grammars.push(g),
-                    Err(e) => self.toasts.error(format!("Extensión {name}: no se pudo leer una gramática: {e}")),
+                    Err(e) => self.toasts.fail(format!("Extensión {name}: no se pudo leer una gramática"), e),
                 }
             }
         }
@@ -67,7 +67,7 @@ impl App {
         let Some((_, m)) = self.exts.iter().find(|e| e.0 == name) else { return };
         let wasm = match fs::read(&m.wasm) {
             Ok(w) => w,
-            Err(e) => return self.toasts.error(format!("Extensión {}: no se pudo leer {}: {e}", m.title, m.wasm.display())),
+            Err(e) => return self.toasts.fail(format!("Extensión {}: no se pudo leer {}", m.title, m.wasm.display()), e),
         };
         // Solo los permisos que pide y que el usuario ha aprobado.
         let approved = self.settings.ext_perms.get(name).cloned().unwrap_or_default();
@@ -98,7 +98,7 @@ impl App {
         for (path, version, (a, b), slot) in done {
             let out = slot.lock().unwrap().take().unwrap();
             if let Some(e) = out.error {
-                self.toasts.error(format!("La extensión falló: {e}"));
+                self.toasts.fail("La extensión falló", e);
             }
             for n in out.notes {
                 self.toasts.add(n);
@@ -177,7 +177,7 @@ impl App {
                     let n = forja_syntax::vscode::themes(&base.join(&name)).len();
                     self.toasts.add(if n > 0 { format!("Extensión instalada: {name} ({n} temas de color, en Ajustes › Apariencia)") } else { format!("Extensión instalada: {name}") });
                 }
-                Err(e) => self.toasts.error(format!("No se pudo instalar {}: {e}", src.display())),
+                Err(e) => self.toasts.fail(format!("No se pudo instalar {}", src.display()), e),
             }
         }
         ui.add_space(10.0);
@@ -230,7 +230,7 @@ impl App {
                         self.load_extensions();
                         self.toasts.add(format!("Extensión quitada: {n}"));
                     }
-                    Err(e) => self.toasts.error(format!("No se pudo quitar {n}: {e}")),
+                    Err(e) => self.toasts.fail(format!("No se pudo quitar {n}"), e),
                 }
             }
         }

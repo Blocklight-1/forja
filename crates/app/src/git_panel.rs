@@ -106,7 +106,7 @@ impl App {
                         self.toasts.add("Las diferencias eran muy grandes: la IA solo vio el principio. Revisa el mensaje");
                     }
                 }
-                GitOut::Message(Err(e), _) => self.toasts.error(format!("No se pudo escribir el mensaje: {e}")),
+                GitOut::Message(Err(e), _) => self.toasts.fail("No se pudo escribir el mensaje", e),
                 GitOut::Hub(o) => self.hub_done(o),
             }
         }
@@ -191,7 +191,7 @@ impl App {
                         bg.push(("git init".into(), Box::new(move || GitOut::Note(git::git(&r, &["init"]).unwrap_or_else(|e| e), false))));
                     }
                 } else {
-                    ui.colored_label(ui.visuals().error_fg_color, e);
+                    crate::parts::error_label(ui, "Git dio un error", &e);
                 }
             }
             Ok(st) => {
@@ -329,7 +329,7 @@ impl App {
                     ui.weak("Este archivo no está en un repositorio git.");
                 }
                 Err(e) => {
-                    ui.colored_label(ui.visuals().error_fg_color, e);
+                    crate::parts::error_label(ui, "Git dio un error", &e);
                 }
                 Ok(list) if list.is_empty() => {
                     ui.weak("Ningún commit ha tocado este archivo todavía.");

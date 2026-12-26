@@ -142,7 +142,7 @@ impl App {
         });
         if save {
             if let Err(e) = self.settings.save() {
-                self.toasts.error(&format!("No se pudieron guardar los ajustes: {e}"));
+                self.toasts.fail("No se pudieron guardar los ajustes", e);
             }
         }
     }
@@ -227,7 +227,7 @@ impl App {
                     if ui.button(format!("{} Añadir Forja a «Abrir con»", ph::ARROW_SQUARE_OUT)).on_hover_text("Así sale en el menú «Abrir con» del Explorador para texto, código, imágenes y PDF. No hace falta ser administrador").clicked() {
                         match crate::open_with::register() {
                             Ok(m) => self.toasts.add(m),
-                            Err(e) => self.toasts.error(format!("No se pudo: {e}")),
+                            Err(e) => self.toasts.fail("No se pudo", e),
                         }
                     }
                 });
@@ -271,7 +271,7 @@ impl App {
                 }
                 if changed {
                     if let Err(e) = self.settings.save() {
-                        self.toasts.error(format!("No se pudieron guardar los ajustes: {e}"));
+                        self.toasts.fail("No se pudieron guardar los ajustes", e);
                     }
                 }
                 ui.add_space(8.0);
@@ -293,7 +293,7 @@ impl App {
                 if let Some(k) = unmute {
                     self.settings.muted.retain(|m| m != k);
                     if let Err(e) = self.settings.save() {
-                        self.toasts.error(&format!("No se pudieron guardar los ajustes: {e}"));
+                        self.toasts.fail("No se pudieron guardar los ajustes", e);
                     }
                 }
             }
@@ -304,7 +304,7 @@ impl App {
                     self.toasts.add(format!("Apariencia aplicada: {}", self.settings.look.name));
                     self.side_open = self.settings.look.explorer != Side::Hidden;
                     if let Err(e) = self.settings.save() {
-                        self.toasts.error(&format!("No se pudieron guardar los ajustes: {e}"));
+                        self.toasts.fail("No se pudieron guardar los ajustes", e);
                     }
                 }
             }
@@ -376,7 +376,7 @@ impl App {
             if self.capturing.is_none() {
                 keys::refresh_labels(&self.settings.keys);
                 if let Err(e) = self.settings.save() {
-                    self.toasts.error(format!("No se pudieron guardar los ajustes: {e}"));
+                    self.toasts.fail("No se pudieron guardar los ajustes", e);
                 }
             }
         }
@@ -407,7 +407,7 @@ impl App {
             self.settings.keys.remove(id);
             keys::refresh_labels(&self.settings.keys);
             if let Err(e) = self.settings.save() {
-                self.toasts.error(format!("No se pudieron guardar los ajustes: {e}"));
+                self.toasts.fail("No se pudieron guardar los ajustes", e);
             }
         }
     }

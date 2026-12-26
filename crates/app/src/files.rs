@@ -66,7 +66,7 @@ impl App {
                     self.active = self.docs.len() - 1;
                     self.toasts.add(format!("{} ocupa {} MB: se ve solo el final ({} MB), en solo lectura", path.display(), len >> 20, doc::TAIL >> 20));
                 }
-                Err(e) => self.toasts.error(&format!("No se pudo abrir {}: {e}", path.display())),
+                Err(e) => self.toasts.fail(format!("No se pudo abrir {}", path.display()), e),
             }
             return;
         }
@@ -85,7 +85,7 @@ impl App {
                 self.docs.push(Doc::new(path, &text, disk, warn));
                 self.active = self.docs.len() - 1;
             }
-            Err(e) => self.toasts.error(&format!("No se pudo abrir {}: {e}", path.display())),
+            Err(e) => self.toasts.fail(format!("No se pudo abrir {}", path.display()), e),
         }
     }
 
@@ -115,7 +115,7 @@ impl App {
             fs::create_dir_all(path.parent().unwrap_or(&path)).and_then(|()| fs::File::create_new(&path).map(drop))
         };
         if let Err(e) = made {
-            return self.toasts.error(format!("No se pudo crear {}: {e}", path.display()));
+            return self.toasts.fail(format!("No se pudo crear {}", path.display()), e);
         }
         // Que se vea en el árbol: se releen las carpetas y se despliegan las que lo contienen.
         self.dirs.clear();
@@ -175,7 +175,7 @@ impl App {
                         w.reload();
                     }
                 }
-                Err(e) => self.toasts.error(&format!("No se pudo guardar {}: {e}", d.path.display())),
+                Err(e) => self.toasts.fail(format!("No se pudo guardar {}", d.path.display()), e),
             }
         }
         self.git_refresh();
@@ -196,7 +196,7 @@ impl App {
             MessageDialogResult::Yes => match d.save() {
                 Ok(()) => true,
                 Err(e) => {
-                    self.toasts.error(&format!("No se pudo guardar {}: {e}", d.path.display()));
+                    self.toasts.fail(format!("No se pudo guardar {}", d.path.display()), e);
                     false
                 }
             },
@@ -220,7 +220,7 @@ impl App {
                 if wait > 0.0 {
                     ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
                 } else if let Err(e) = d.save() {
-                    self.toasts.error(format!("No se pudo guardar {}: {e}", d.path.display()));
+                    self.toasts.fail(format!("No se pudo guardar {}", d.path.display()), e);
                     self.settings.autosave = false; // que no lo reintente en cada frame
                 } else {
                     self.versions = None;
@@ -267,7 +267,7 @@ impl App {
             match backup::save_unsaved(&root, &d.path, &d.text.rope.to_string()) {
                 Ok(()) => d.backup = Some(d.text.version),
                 Err(e) => {
-                    self.toasts.error(&format!("No se pudo copiar lo no guardado de {}: {e}", d.path.display()));
+                    self.toasts.fail(format!("No se pudo copiar lo no guardado de {}", d.path.display()), e);
                     if !self.confirm_discard(i) {
                         return false;
                     }
@@ -426,7 +426,7 @@ impl App {
     /// Renombra o mueve un archivo o carpeta; las pestañas abiertas de dentro pasan a la ruta nueva.
     pub(crate) fn move_path(&mut self, from: &Path, to: &Path) {
         if let Err(e) = fs::create_dir_all(to.parent().unwrap_or(to)).and_then(|()| fs::rename(from, to)) {
-            return self.toasts.error(format!("No se pudo renombrar {}: {e}", from.display()));
+            return self.toasts.fail(format!("No se pudo renombrar {}", from.display()), e);
         }
         for d in self.docs.iter_mut().filter(|d| d.path.starts_with(from)) {
             if let Some(s) = self.lsp.get(&d.path) {
@@ -447,7 +447,7 @@ impl App {
             return;
         }
         if let Err(e) = to_trash(path) {
-            return self.toasts.error(format!("No se pudo mandar {name} a la Papelera: {e}"));
+            return self.toasts.fail(format!("No se pudo mandar {name} a la Papelera"), e);
         }
         while let Some(i) = self.docs.iter().position(|d| d.path.starts_with(path) && !d.dirty) {
             self.close(i);

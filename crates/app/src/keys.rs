@@ -359,7 +359,7 @@ impl App {
         if self.modal_mute && !key.is_empty() {
             self.settings.muted.push(key.into());
             if let Err(e) = self.settings.save() {
-                self.toasts.error(&format!("No se pudieron guardar los ajustes: {e}"));
+                self.toasts.fail("No se pudieron guardar los ajustes", e);
             }
         }
         match self.modal.take() {
@@ -371,7 +371,7 @@ impl App {
             Some(Modal::NoHexBackup) if yes => {
                 self.settings.hex_no_backup = true;
                 if let Err(e) = self.settings.save() {
-                    self.toasts.error(&format!("No se pudieron guardar los ajustes: {e}"));
+                    self.toasts.fail("No se pudieron guardar los ajustes", e);
                 }
             }
             _ => {}

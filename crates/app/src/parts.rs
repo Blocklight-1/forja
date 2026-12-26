@@ -176,9 +176,11 @@ pub fn file_tab(ui: &mut egui::Ui, path: &Path, name: &str, selected: bool, dirt
 /// en `log` para la campana de la barra de estado.
 #[derive(Default)]
 pub struct Toasts {
-    live: Vec<(String, Option<f64>, bool)>,
-    /// Lo avisado en esta sesión, lo último al final: (texto, es un error).
-    pub log: Vec<(String, bool)>,
+    live: Vec<(String, Option<f64>, bool, Option<String>)>,
+    /// Lo avisado en esta sesión, lo último al final: (texto, es un error, detalles técnicos).
+    pub log: Vec<(String, bool, Option<String>)>,
+    /// Detalles técnicos abiertos en su ventana («Ver detalles»).
+    detail: Option<String>,
     /// Hay avisos que aún no se han mirado en la campana.
     pub unread: bool,
 }
@@ -189,21 +191,32 @@ const ERROR_SECS: f64 = 7.0;
 impl Toasts {
     /// La hora de inicio se pone al dibujarlo, en este mismo frame.
     pub fn add(&mut self, msg: impl Into<String>) {
-        self.push(msg.into(), false);
+        self.push(msg.into(), false, None);
     }
 
     /// Un fallo: sale en rojo, dura más y marca la campana.
     pub fn error(&mut self, msg: impl Into<String>) {
-        self.push(msg.into(), true);
+        self.push(msg.into(), true, None);
     }
 
-    fn push(&mut self, msg: String, err: bool) {
-        self.log.push((msg.clone(), err));
+    /// Un fallo con su causa técnica: sale una frase normal («No se pudo guardar x: no hay permiso…») y el texto
+    /// completo queda tras «Ver detalles».
+    pub fn fail(&mut self, what: impl Into<String>, e: impl std::fmt::Display) {
+        let (what, detail) = (what.into(), e.to_string());
+        let msg = match plain(&detail) {
+            Some(why) => format!("{what}: {why}."),
+            None => format!("{what}."),
+        };
+        self.push(msg, true, Some(detail));
+    }
+
+    fn push(&mut self, msg: String, err: bool, detail: Option<String>) {
+        self.log.push((msg.clone(), err, detail.clone()));
         if self.log.len() > 200 {
             self.log.remove(0);
         }
         self.unread = true;
-        self.live.push((msg, None, err));
+        self.live.push((msg, None, err, detail));
     }
 
     pub fn show(&mut self, ctx: &egui::Context) {
@@ -213,16 +226,30 @@ impl Toasts {
             t.1.get_or_insert(now);
         }
         let secs = |err: bool| if err { ERROR_SECS } else { TOAST_SECS };
-        self.live.retain(|(_, t0, err)| now - t0.unwrap_or(now) < secs(*err) + fade);
+        self.live.retain(|(_, t0, err, _)| now - t0.unwrap_or(now) < secs(*err) + fade);
+        if let Some(d) = &self.detail {
+            let mut open = true;
+            egui::Window::new("Detalles del error").open(&mut open).collapsible(false).default_width(480.0).show(ctx, |ui| {
+                ui.weak("La información técnica completa, por si hay que avisar del fallo:");
+                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(d).monospace()).selectable(true));
+                });
+                if ui.button(format!("{} Copiar", ph::COPY)).clicked() {
+                    ui.ctx().copy_text(d.clone());
+                }
+            });
+            if !open {
+                self.detail = None;
+            }
+        }
         if self.live.is_empty() {
             return;
         }
         egui::Area::new(Id::unique("avisos"))
             .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -36.0))
             .order(egui::Order::Tooltip)
-            .interactable(false)
             .show(ctx, |ui| {
-                for (msg, t0, err) in &self.live {
+                for (msg, t0, err, detail) in &self.live {
                     let age = now - t0.unwrap_or(now);
                     let alpha = if fade <= 0.0 {
                         1.0
@@ -241,6 +268,9 @@ impl Toasts {
                                 let (icon, color) = if *err { (ph::WARNING_CIRCLE, ui.visuals().error_fg_color) } else { (ph::CHECK_CIRCLE, accent(ui)) };
                                 ui.label(egui::RichText::new(icon).color(color));
                                 ui.label(msg);
+                                if let Some(d) = detail && ui.small_button("Ver detalles").clicked() {
+                                    self.detail = Some(d.clone());
+                                }
                             });
                         });
                     });
@@ -248,6 +278,34 @@ impl Toasts {
             });
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
     }
+}
+
+/// Un error dentro de un panel: la frase normal en rojo y, debajo, «Ver detalles» con el texto técnico.
+pub fn error_label(ui: &mut egui::Ui, what: &str, detail: &str) {
+    let msg = match plain(detail) {
+        Some(why) => format!("{what}: {why}."),
+        None => format!("{what}."),
+    };
+    ui.colored_label(ui.visuals().error_fg_color, msg);
+    egui::CollapsingHeader::new("Ver detalles").id_salt(("detalles", what)).show(ui, |ui| {
+        ui.add(egui::Label::new(egui::RichText::new(detail).monospace()).selectable(true));
+    });
+}
+
+/// La causa de un error del sistema en palabras normales, si se conoce (códigos de Windows y de Linux).
+fn plain(detail: &str) -> Option<&'static str> {
+    let d = detail.to_lowercase();
+    let code = d.rsplit_once("os error ").and_then(|(_, c)| c.trim_end_matches(')').trim().parse::<i32>().ok());
+    Some(match code {
+        Some(2 | 3) => "no existe (puede que se haya movido o borrado)",
+        Some(5 | 13) => "no hay permiso (la carpeta puede ser de solo lectura o necesitar administrador)",
+        Some(32 | 33) => "otro programa lo tiene abierto; ciérralo y vuelve a intentarlo",
+        Some(112 | 28) => "el disco está lleno",
+        Some(183 | 17) => "ya existe uno con ese nombre",
+        _ if d.contains("timed out") || d.contains("tiempo de espera") => "la conexión tardó demasiado; mira si hay internet",
+        _ if d.contains("dns") || d.contains("connect") || d.contains("conexión") => "no se pudo conectar; mira si hay internet",
+        _ => return None,
+    })
 }
 
 /// Campana de avisos: marcada con el acento mientras haya alguno sin mirar. Un clic abre o cierra la lista.
@@ -279,12 +337,19 @@ pub fn bell_list(ctx: &egui::Context, t: &mut Toasts, open: &mut bool, bell: Opt
             ui.weak("No hay avisos.");
         }
         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-            for (msg, err) in t.log.iter().rev() {
+            let mut pick = None;
+            for (msg, err, detail) in t.log.iter().rev() {
                 ui.horizontal_wrapped(|ui| {
                     let (icon, color) = if *err { (ph::WARNING_CIRCLE, ui.visuals().error_fg_color) } else { (ph::CHECK_CIRCLE, ui.visuals().weak_text_color()) };
                     ui.label(egui::RichText::new(icon).color(color));
                     ui.label(msg);
+                    if let Some(d) = detail && ui.small_button("Ver detalles").clicked() {
+                        pick = Some(d.clone());
+                    }
                 });
+            }
+            if pick.is_some() {
+                t.detail = pick;
             }
         });
       });
@@ -352,5 +417,16 @@ pub fn keycap(ui: &mut egui::Ui, keys: &str) {
 fn focus_ring(ui: &egui::Ui, r: &Response, rect: Rect) {
     if r.has_focus() {
         ui.painter().rect_stroke(rect.shrink(0.5), 3.0, egui::Stroke::new(1.5, accent(ui)), egui::StrokeKind::Inside);
+    }
+}
+
+#[cfg(test)]
+mod plain_tests {
+    #[test]
+    fn plain() {
+        assert_eq!(super::plain("Acceso denegado. (os error 5)"), Some("no hay permiso (la carpeta puede ser de solo lectura o necesitar administrador)"));
+        assert_eq!(super::plain("Permission denied (os error 13)").map(|s| &s[..9]), Some("no hay pe"));
+        assert!(super::plain("error sending request: operation timed out").unwrap().contains("tardó"));
+        assert_eq!(super::plain("wasm trap: unreachable"), None);
     }
 }

@@ -63,7 +63,7 @@ impl App {
                         self.search.msg = format!("{n} reemplazos hechos{cut}");
                         self.toasts.add(format!("{n} reemplazos hechos{cut}"));
                     }
-                    Err(e) => self.toasts.error(format!("No se pudo reemplazar: {e}")),
+                    Err(e) => self.toasts.fail("No se pudo reemplazar", e),
                 }
                 self.replace_job = None;
                 self.reload_clean();

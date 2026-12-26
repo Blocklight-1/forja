@@ -240,7 +240,7 @@ impl App {
                     ui.weak(t);
                 }
                 Some(Err(e)) => {
-                    ui.colored_label(ui.visuals().error_fg_color, e);
+                    crate::parts::error_label(ui, "GitHub no lo hizo", e);
                 }
                 None => {}
             }
