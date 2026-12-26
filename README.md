@@ -118,9 +118,14 @@ Y además: paleta de órdenes, pendientes (TODO/FIXME) del proyecto, sesión por
 
 ## Descargar
 
-Baja `forja.exe` de la [última versión](https://github.com/Blocklight-1/forja/releases/latest) y ábrelo: no hace falta instalar nada. Para que salga en «Abrir con» del Explorador, ve a **Ajustes › General › Añadir Forja a «Abrir con»**.
+Baja `forja.exe` de la [última versión](https://github.com/Blocklight-1/forja/releases/latest) y ábrelo. La primera vez, una guía corta te deja elegir el aspecto y ofrece **instalarla** en tu usuario (menú Inicio, «Abrir con» y desinstalar desde Configuración › Aplicaciones; sin administrador). También funciona suelta o en modo portátil.
 
-> Hoy Forja es para **Windows 10 y 11**. El código está pensado para Linux (lo propio de Windows va aparte), pero aún no se ha compilado allí.
+- **Aviso de SmartScreen**: `forja.exe` no está firmado (un certificado cuesta cientos de euros al año), así que Windows puede decir «Windows protegió su PC». Pulsa **Más información › Ejecutar de todas formas**. Si prefieres no fiarte, compílalo tú (abajo).
+- **Actualizaciones**: al abrir, Forja mira si hay una versión nueva y, si la hay, la campana ofrece **Actualizar** (comprueba la huella del archivo antes de cambiarlo; tus ajustes no se tocan). Se quita en Ajustes › General.
+
+> **Windows 10 y 11**: es donde se prueba Forja. **Linux: experimental y sin garantías.** Se compila y pasa los tests en GitHub, pero nadie lo ha probado en una ventana de verdad; si lo usas, cuéntanos qué tal.
+>
+> Forja se ofrece **tal cual, sin garantías** de ningún tipo (ver la [licencia](LICENSE.md)).
 
 ## Compilarlo
 
@@ -132,6 +137,8 @@ cd forja
 .\compilar.ps1          # pasa los tests y compila en release
 .\target\release\forja.exe
 ```
+
+En Linux (experimental), con las librerías de la ventana, los diálogos y el visor web (en Ubuntu: `sudo apt install libgtk-3-dev libwebkit2gtk-4.1-dev libxkbcommon-dev libssl-dev`), `cargo build --release` y `./target/release/forja`.
 
 <details>
 <summary>Cómo está organizado</summary>

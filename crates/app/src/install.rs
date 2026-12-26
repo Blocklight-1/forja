@@ -113,6 +113,8 @@ mod system {
         let [start, desk] = links(name);
         let mut script = String::new();
         for l in std::iter::once(&start).chain(desktop.then_some(&desk)) {
+            // La carpeta del menú Inicio puede no existir aún (WScript.Shell no la crea).
+            let _ = std::fs::create_dir_all(l.parent().unwrap());
             script += &format!("$s=(New-Object -ComObject WScript.Shell).CreateShortcut({});$s.TargetPath={};$s.Save();", q(l), q(exe));
         }
         let out = std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &script]).creation_flags(CREATE_NO_WINDOW).output();

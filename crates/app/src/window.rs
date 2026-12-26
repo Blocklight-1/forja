@@ -12,12 +12,21 @@ pub(crate) fn kill_children_on_exit() {
             return;
         }
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // BREAKAWAY_OK: otra Forja (instalada, actualizada o reiniciada) puede salir del job y sobrevivir a esta.
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
         let size = size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
         SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const info).cast(), size);
         AssignProcessToJobObject(job, GetCurrentProcess());
         // El handle no se cierra: lo cierra Windows al morir Forja, y entonces mata a los hijos.
     }
+}
+
+/// Abre otra Forja que sigue viva al cerrar esta (fuera del Job Object de `kill_children_on_exit`).
+pub(crate) fn spawn_free(exe: &std::path::Path) -> std::io::Result<()> {
+    let mut c = std::process::Command::new(exe);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0100_0000); // CREATE_BREAKAWAY_FROM_JOB
+    c.spawn().map(|_| ())
 }
 
 /// Posición de la ventana con las funciones de Windows: conservan el monitor, el tamaño sin maximizar y si estaba

@@ -1415,12 +1415,13 @@ impl App {
             if normal {
                 // Al cerrar no se guarda la sesión (sigue la de antes), y el arranque nuevo ya no es seguro.
                 if let Ok(exe) = std::env::current_exe() {
-                    let _ = std::process::Command::new(exe).spawn();
+                    let _ = spawn_free(&exe);
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
-        if let Some(mut desktop) = self.ask_install {
+        // Después del informe de cierre, si lo hay: las dos ventanitas van en el centro.
+        if let Some(mut desktop) = self.ask_install.filter(|_| self.crash_report.is_none()) {
             let mut pick = None;
             egui::Window::new(format!("{} ¿Instalar Forja en este equipo?", ph::DOWNLOAD_SIMPLE)).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
                 ui.set_max_width(440.0);
@@ -1474,7 +1475,7 @@ impl App {
                 Some(true) => {
                     self.settings.session = self.snapshot();
                     let _ = self.settings.save();
-                    match std::process::Command::new(&exe).spawn() {
+                    match spawn_free(&exe) {
                         Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                         Err(e) => self.toasts.fail("No se pudo abrir la versión nueva", e),
                     }
@@ -1546,7 +1547,7 @@ impl App {
             Ok(exe) => {
                 self.settings.session = self.snapshot();
                 let _ = self.settings.save();
-                match std::process::Command::new(&exe).spawn() {
+                match spawn_free(&exe) {
                     Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                     Err(e) => self.toasts.fail(format!("Instalada en {}, pero no se pudo abrir", exe.display()), e),
                 }
