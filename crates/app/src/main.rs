@@ -891,7 +891,13 @@ impl App {
                         let label = format!("{} {errors}   {} {}", ph::X_CIRCLE, ph::WARNING, diags.len() - errors);
                         let tip = format!("Errores y avisos de este archivo. En todo el proyecto: {all_errors} errores y {all_warnings} avisos (un clic los muestra)");
                         ui.toggle_value(&mut self.problems, label).on_hover_text(tip);
-                        ui.weak(status.unwrap_or_else(|| "sin servidor de lenguaje para este archivo".into()));
+                        // Sin servidor para este tipo de archivo, nada; si falta el programa, lo corto y el resto al pasar el ratón.
+                        if let Some((short, long)) = status {
+                            let r = ui.weak(short);
+                            if let Some(l) = long {
+                                r.on_hover_text(l);
+                            }
+                        }
                     }
                     // shortcut: sin barra de estado (diseño 2) no hay campana; los avisos salen igual en la esquina.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

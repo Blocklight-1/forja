@@ -264,7 +264,7 @@ impl Toasts {
                         ui.add_space(((1.0 - alpha.min(1.0)) * 8.0) as f32);
                         egui::Frame::popup(ui.style()).show(ui, |ui| {
                             ui.set_max_width(420.0);
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 let (icon, color) = if *err { (ph::WARNING_CIRCLE, ui.visuals().error_fg_color) } else { (ph::CHECK_CIRCLE, accent(ui)) };
                                 ui.label(egui::RichText::new(icon).color(color));
                                 ui.label(msg);
@@ -298,7 +298,7 @@ fn plain(detail: &str) -> Option<&'static str> {
     let code = d.rsplit_once("os error ").and_then(|(_, c)| c.trim_end_matches(')').trim().parse::<i32>().ok());
     Some(match code {
         Some(2 | 3) => "no existe (puede que se haya movido o borrado)",
-        Some(5 | 13) => "no hay permiso (la carpeta puede ser de solo lectura o necesitar administrador)",
+        Some(5 | 13) => "no hay permiso (el archivo o la carpeta son de solo lectura, o hace falta ser administrador)",
         Some(32 | 33) => "otro programa lo tiene abierto; ciérralo y vuelve a intentarlo",
         Some(112 | 28) => "el disco está lleno",
         Some(183 | 17) => "ya existe uno con ese nombre",
@@ -424,7 +424,7 @@ fn focus_ring(ui: &egui::Ui, r: &Response, rect: Rect) {
 mod plain_tests {
     #[test]
     fn plain() {
-        assert_eq!(super::plain("Acceso denegado. (os error 5)"), Some("no hay permiso (la carpeta puede ser de solo lectura o necesitar administrador)"));
+        assert_eq!(super::plain("Acceso denegado. (os error 5)"), Some("no hay permiso (el archivo o la carpeta son de solo lectura, o hace falta ser administrador)"));
         assert_eq!(super::plain("Permission denied (os error 13)").map(|s| &s[..9]), Some("no hay pe"));
         assert!(super::plain("error sending request: operation timed out").unwrap().contains("tardó"));
         assert_eq!(super::plain("wasm trap: unreachable"), None);

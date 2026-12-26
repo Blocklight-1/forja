@@ -890,21 +890,26 @@ impl Lsp {
         out
     }
 
-    pub fn status(&mut self, path: &Path) -> Option<String> {
+    /// Texto corto para la barra de estado y, si no pudo arrancar, la explicación completa (al pasar el ratón).
+    pub fn status(&mut self, path: &Path) -> Option<(String, Option<String>)> {
         let (_, key) = self.key(path)?;
         let prog = split_args(&key.0).into_iter().next().unwrap_or_default();
         let name = Path::new(&prog).file_stem().map_or(prog.clone(), |s| s.to_string_lossy().into_owned());
         let project = key.1.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        Some(match self.servers.get_mut(&key) {
+        if let Some(Err(e)) = self.servers.get(&key) {
+            let long = format!("{name} no se pudo arrancar ({e}). Instálalo y añádelo al PATH, o pon su ruta en lsp.toml, en la carpeta de datos de Forja. Sin él no hay autocompletado ni ir a definición en este lenguaje.");
+            return Some((format!("Sin {name}"), Some(long)));
+        }
+        Some((match self.servers.get_mut(&key) {
             None => format!("{name}: sin arrancar"),
-            Some(Err(e)) => format!("{name}: no se pudo arrancar ({e}). Añádelo al PATH o pon su ruta en lsp.toml, en la carpeta de datos de Forja"),
+            Some(Err(_)) => unreachable!(),
             Some(Ok(s)) => match (s.alive(), s.ready, s.busy()) {
                 (false, ..) => format!("{name}: se ha cerrado"),
                 (true, false, _) => format!("{name} ({project}): arrancando…"),
                 (true, true, Some(b)) => format!("{name} ({project}): {b}"),
                 (true, true, None) => format!("{name} ({project}): listo"),
             },
-        })
+        }, None))
     }
 
     pub fn poll(&mut self) -> Vec<Event> {

@@ -1,6 +1,7 @@
-# Mide el arranque (hasta ver la ventana y hasta poder escribir) y el tiempo de cada frame mientras baja por el
+﻿# Mide el arranque (hasta ver la ventana y hasta poder escribir) y el tiempo de cada frame mientras baja por el
 # archivo 40 líneas por frame, con un archivo pequeño, uno de 100 000 líneas y un texto de 20 MB. Con ajustes aparte
 # (APPDATA propio), nunca los del usuario. La ventana va en el segundo monitor (cambia $ventana si el tuyo es otro).
+# Límites (no empeorar, decidido en el hito 15): si una cifra se pasa, sale en rojo.
 # Uso: .\medir-rendimiento.ps1 [exe…]   (por defecto target\release\forja.exe). Tarda ~20 s por exe.
 param([string[]]$Exes = @("$PSScriptRoot\target\release\forja.exe"))
 $tmp = Join-Path $env:TEMP 'forja-rendimiento'
@@ -14,6 +15,11 @@ if (-not (Test-Path "$proj\grande.rs")) {
     [IO.File]::WriteAllLines("$proj\enorme.txt", [string[]](1..230000 | ForEach-Object { $l }))
 }
 $ventana = '[0,1930,10,2870,1030]'
+$limites = @{
+    'a.rs'       = @{ ventana = 300; escribir = 500; p95 = 5 }
+    'grande.rs'  = @{ ventana = 300; escribir = 700; p95 = 50 }
+    'enorme.txt' = @{ ventana = 300; escribir = 700; p95 = 5 }
+}
 $p = ($proj -replace '\\', '/')
 foreach ($exe in $Exes) {
     foreach ($f in 'a.rs', 'grande.rs', 'enorme.txt') {
@@ -27,6 +33,10 @@ foreach ($exe in $Exes) {
         $proc = Start-Process $exe -ArgumentList '--medir', '3', "`"$out`"" -PassThru
         if (-not $proc.WaitForExit(20000)) { Stop-Process -Id $proc.Id -Force; "$f : no acabó en 20 s"; continue }
         "== $f"
-        Get-Content $out
+        foreach ($l in Get-Content $out) {
+            $k, $v = $l -split ' ', 3
+            $max = $limites[$f][$k]
+            if ($max -and [double]$v -gt $max) { Write-Host "$l   (se pasa de $max ms)" -ForegroundColor Red } else { $l }
+        }
     }
 }

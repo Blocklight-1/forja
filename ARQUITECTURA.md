@@ -270,6 +270,11 @@ Precisiones (misma entrevista):
 - Al acabar, la sesión publica la v0.15.0 en GitHub (push, compilación automática en verde en Windows y Linux, versión con `forja.exe` hecha con gh, README y CHANGELOG al día).
 - Las pruebas en la ventana siguen como hasta ahora (pantalla completa, lo más corto posible). Se contempló un «modo guion» (`forja --guion pasos.txt` que ejecuta clics, teclas y capturas por dentro sin tocar el ratón del usuario) y se dejó para más adelante.
 
+Decidido durante el hito (26-12-2026):
+- Rendimiento: como máximo, **no empeorar** (`medir-rendimiento.ps1` marca en rojo lo que pase de: ventana 300 ms; poder escribir 500 ms con un archivo pequeño y 700 ms con uno grande; frame p95 5 ms en uno pequeño o en un texto de 20 MB, 50 ms bajando por un .rs de 100 000 líneas). Como objetivo, **bajar en todo**: lista de lo que más probablemente ahorra a lo que menos, y pruebas por lotes.
+- Menos ruido: fuera «sin servidor de lenguaje para este archivo»; si falta el servidor, «Sin rust-analyzer» y la explicación al pasar el ratón; la ruta bajo las pestañas solo si el archivo está en una subcarpeta (o hay símbolos que enseñar).
+- `graphify-out/` (grafo del código hecho con graphify, solo análisis local) queda fuera de git.
+
 Descartado por ahora: **firmar forja.exe** (certificado 200-400 €/año, o Trusted Signing ~10 $/mes si admite particulares en España; SignPath gratis no vale porque PolyForm no es una licencia de código abierto aprobada). El README explicará el aviso de SmartScreen.
 
 No se publican en el repositorio nuestras reglas internas de trabajo (se quitaron de CONTRIBUTING).

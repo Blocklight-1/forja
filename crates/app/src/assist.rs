@@ -50,11 +50,17 @@ impl App {
         } else {
             vec![]
         };
+        // La ruta, solo si el archivo está en una subcarpeta (si no, repite la pestaña) o hay símbolos que enseñar.
+        let rel = self.root.as_ref().and_then(|r| d.path.strip_prefix(r).ok()).filter(|p| p.components().count() > 1);
+        if rel.is_none() && chain.is_empty() {
+            return;
+        }
+        let place = rel.map_or(d.name(), |p| p.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join(&format!(" {} ", ph::CARET_RIGHT)));
         let mut go = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             let weak = ui.visuals().weak_text_color();
-            ui.label(egui::RichText::new(d.name()).color(weak).small());
+            ui.label(egui::RichText::new(place).color(weak).small());
             for s in &chain {
                 ui.label(egui::RichText::new(ph::CARET_RIGHT).color(weak).small());
                 if ui.add(egui::Label::new(egui::RichText::new(&s.name).small()).sense(egui::Sense::click())).on_hover_text("Ir aquí").clicked() {
