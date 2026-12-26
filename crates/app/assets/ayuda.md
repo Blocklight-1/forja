@@ -395,7 +395,7 @@ Su `Cargo.toml` lleva `crate-type = ["cdylib"]` en `[lib]`. Se compila con `carg
 ## Ajustes
 
 - `Ctrl+,` abre Ajustes. La caja **Buscar en Ajustes** encuentra una opción por su nombre («números», «barra», «API key»…) y un clic lleva a su página.
-- **General**: guardar automáticamente, ajuste de línea, autor de cada línea (git blame), qué sale al abrir Forja sin nada (la bienvenida o la última carpeta), avisar de versiones nuevas (desactivado de serie; mira una vez al abrir Forja) y los avisos silenciados.
+- **General**: guardar automáticamente, ajuste de línea, autor de cada línea (git blame), añadir Forja a «Abrir con» del Explorador, qué sale al abrir Forja sin nada (la bienvenida o la última carpeta), avisar de versiones nuevas (desactivado de serie; mira una vez al abrir Forja) y los avisos silenciados.
 - **Atajos**: cada orden de Forja con su atajo. Un clic en el atajo y luego la combinación nueva lo cambia (`Esc` cancela, `Retroceso` lo deja sin atajo); si otra orden lo usaba, se le quita y se avisa. **De serie** lo devuelve. Los menús y la paleta enseñan siempre el atajo vigente. Los del propio editor (`Ctrl+D`, `Ctrl+/`, `Alt+↑`…) van aparte, en **Editor**, y solo valen con el editor enfocado.
 
 ## Atajos de teclado
@@ -464,6 +464,9 @@ Estos son los de serie; se pueden cambiar en Ajustes › Atajos.
 - **Claves de IA**: Administrador de credenciales de Windows, con nombres `forja/key/<proveedor>`. Se pueden ver o borrar desde el Panel de control.
 
 ## Problemas frecuentes
+
+- **«No se puede ejecutar esta aplicación en el equipo» al usar «Abrir con»**: en «Abrir con › Buscar otra aplicación» se eligió el acceso directo (`Forja.lnk`) en vez de `forja.exe`. Pulsa **Añadir Forja a «Abrir con»** en Ajustes › General: Forja se apunta con su exe y quita esa entrada rota. Si usas el `forja.exe` de la carpeta de compilación (`target`), cópialo antes a una carpeta fija: al compilar se reescribe y mientras tanto no abre.
+- **Para avisar de un fallo**, escribe a pepelacor847@gmail.com (también en Ajustes › Acerca de y licencias): qué hacías, qué esperabas y qué pasó, y si puedes, una captura.
 
 - **No autocompleta ni marca errores**: mira la barra de estado. Si dice que no hay servidor, instala el del lenguaje y comprueba que su orden funciona en una consola (o ponla en `lsp.toml`).
 - **El chat no responde**: revisa en Ajustes › Modelos y API keys que la clave está guardada y es de ese proveedor (Forja avisa si no lo parece) y pulsa «Cargar modelos» para probarla.

@@ -222,6 +222,19 @@ impl App {
                     changed = true;
                 }
                 ui.add_space(8.0);
+                ui.strong("Sistema");
+                ui.horizontal(|ui| {
+                    if ui.button(format!("{} Añadir Forja a «Abrir con»", ph::ARROW_SQUARE_OUT)).on_hover_text("Así sale en el menú «Abrir con» del Explorador para texto, código, imágenes y PDF. No hace falta ser administrador").clicked() {
+                        match crate::open_with::register() {
+                            Ok(m) => self.toasts.add(m),
+                            Err(e) => self.toasts.error(format!("No se pudo: {e}")),
+                        }
+                    }
+                });
+                if crate::open_with::from_build_dir() {
+                    ui.colored_label(ui.visuals().warn_fg_color, "Este Forja corre desde la carpeta de compilación (target): cada vez que se compila se reescribe y, mientras tanto, «Abrir con» falla. Mejor cópialo a una carpeta fija y añádelo desde ahí.");
+                }
+                ui.add_space(8.0);
                 ui.strong("Visor hexadecimal");
                 let mut keep = !self.settings.hex_no_backup;
                 if ui.checkbox(&mut keep, "Antes de guardar el primer cambio de un binario, copiar el original en la carpeta de copias").changed() {
@@ -300,6 +313,10 @@ impl App {
             Page::About => {
                 ui.heading(format!("Forja {}", env!("CARGO_PKG_VERSION")));
                 ui.label("Editor de código en Rust. Icono y diseño propios.");
+                ui.horizontal(|ui| {
+                    ui.label("¿Un fallo? Escribe a");
+                    ui.hyperlink_to(BUGS_EMAIL, format!("mailto:{BUGS_EMAIL}?subject=Fallo%20en%20Forja%20{}", env!("CARGO_PKG_VERSION")));
+                });
                 let data = forja_config::dir();
                 if forja_config::portable(std::env::current_exe().ok().as_deref()).is_some() {
                     ui.label(format!("Modo portátil: ajustes, conversaciones y extensiones en {}", data.display()));
@@ -428,6 +445,9 @@ const SEARCH: &[(&str, &str)] = &[
 ];
 
 /// Repositorio de GitHub («usuario/nombre») donde se publican las versiones; vacío mientras no lo haya.
+/// A dónde se mandan los fallos.
+pub(crate) const BUGS_EMAIL: &str = "pepelacor847@gmail.com";
+
 pub(crate) const UPDATES_REPO: &str = "";
 
 /// `true` si la versión `latest` («v0.2.0» o «0.2.0») es más nueva que `current`.

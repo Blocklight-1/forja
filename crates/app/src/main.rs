@@ -23,6 +23,7 @@ mod lang;
 mod look;
 mod palette;
 mod parts;
+mod open_with;
 mod pdf;
 mod pdf_view;
 mod search;
