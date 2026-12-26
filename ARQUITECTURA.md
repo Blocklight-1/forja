@@ -186,7 +186,7 @@ Pendiente tras el hito 13:
 - Linux: lo de Windows va tras `#[cfg(windows)]` con alternativa, pero nada se ha compilado ni probado en Linux.
 - La carpeta `..\forja-base` es un worktree de git en el commit de antes del hito, para medir la RAM uno junto al otro: se puede quitar con `git worktree remove ../forja-base`.
 
-## Plan del hito 14 (decidido en entrevista el 25-12-2026, sin empezar)
+## Hito 14 (decidido en entrevista el 25-12-2026, hecho el 25 y 26-12-2026)
 
 El prompt para hacerlo está en `PROMPT_HITO_14.md`. Orden, de lo más usado a diario a lo menos:
 
@@ -206,9 +206,21 @@ PDF con contraseña (decidido en entrevista el 26-12-2026): PDFium abre con cont
 
 Linux: sigue «en cuenta», sin compilarlo allí.
 
-Propuesto y no aceptado: bloquear los servidores de lenguaje en modo restringido. Siguen funcionando, aunque algunos ejecutan código del proyecto al abrirlo.
+Cómo quedó (lo que no estaba en el plan):
+- Atajos del editor: tabla `keys::EDITOR` (Ctrl+D, Ctrl+Mayús+L, Ctrl+/, Alt+↑↓, Mayús+Alt+↓, Ctrl+Alt+↑↓), en Ajustes › Atajos bajo «Editor»; los menús mandan el atajo vigente. Siguen fijos los básicos (flechas, Inicio/Fin, deshacer, seleccionar todo).
+- Sesión: `ajustes.json` guarda `projects` (pestañas, activa y cursor de cada carpeta, solo de las 10 recientes) y `open_last`. Al cambiar de carpeta se cierran las pestañas sin cambios de la anterior; las que tienen cambios se quedan.
+- Pendientes: reutiliza la búsqueda del proyecto (respeta .gitignore, 5000 resultados como mucho).
+- Mensaje de commit: una conversación aparte con el modelo del chat, en modo planificación y bloqueada (sin escribir ni ejecutar); diferencias recortadas a 40 000 caracteres.
+- CSV: no guarda una copia de la tabla; cada frame lee del texto las filas que se ven. Separador adivinado (coma o punto y coma; tabulador en .tsv). Una fila por línea.
+- Seguir: cada 0,5 s y solo mientras se sigue algún archivo; lee desde el último byte leído hasta el último salto de línea. Un .log de más de 16 MB se abre solo con su final, en solo lectura y sin poder guardarlo.
+- .http: «▶ Enviar» al final de cada `###` y de la primera línea; sin variables ni entornos. El cuerpo de la respuesta se colorea con el tema de código del editor; como mucho 2 MB.
+- PDF: el motor manda `W` cuando hace falta la contraseña y espera `clave …`; poner y quitar la contraseña va con lopdf en `forja --pdf-clave` (ver más abajo). PDFium solo se puede enlazar una vez por proceso (los tests del motor van en una sola llamada).
+- Terminal: el ratón va al programa cuando lo pide (modos X10, VT200 y con movimiento; codificaciones SGR, UTF-8 y X10 hasta la columna 95); con Mayús vuelve a Forja. Probado con el vim de Git para Windows (`:set mouse=a`).
+- Hexadecimal: sustituye al aviso «es binario» (que se quitó, con su «Editar igualmente» para binarios). Trozos de 64 KB, solo los que se ven. Edición sobrescribiendo bytes; guardar es síncrono (copiar el original de un archivo de GB congela unos segundos). Copia del original en `copias\originales`; `hex_no_backup` en los ajustes.
+- GitHub: token en el Administrador de credenciales como `forja/key/@github`; a git le llega por `GIT_CONFIG_COUNT/KEY/VALUE` (cabecera de autorización solo para github.com), nunca en la orden ni en `.git/config`.
+- Arreglado por el camino: `licencias.txt` no tenía varios crates que ya iban dentro (wry, gif, utf16string…); `medir-ram.ps1` pone `open_last` porque la sesión ya no se abre de serie.
 
-Contemplado, sin decidir: **cuenta de GitHub dentro de Forja** para publicar repositorios (ver el análisis más abajo, en Notas).
+Propuesto y no aceptado: bloquear los servidores de lenguaje en modo restringido. Siguen funcionando, aunque algunos ejecutan código del proyecto al abrirlo.
 
 Descartado: menús dentro de la barra de título (ventana sin marco); desarrollo remoto.
 
@@ -228,7 +240,7 @@ Cada hito acaba con una medición de RAM (memoria privada, ventana maximizada co
 
 ## Notas
 
-- **Cuenta de GitHub (contemplado el 21-12-2026, sin decidir).** Subir cambios (push) a GitHub ya funciona sin nada nuevo: Git para Windows trae Git Credential Manager, que pide el inicio de sesión en el navegador la primera vez y guarda el permiso en el Administrador de credenciales. Lo que falta es lo que necesita la API de GitHub: **crear el repositorio en GitHub** desde Forja («Publicar en GitHub»: crea el repo, añade el remoto y hace push) y **clonar uno de tus repos** de una lista. Cómo: iniciar sesión con el flujo de dispositivo de GitHub (Forja enseña un código, se escribe en github.com/login/device y GitHub da un token), guardado en el Administrador de credenciales como las API keys; para ese flujo hace falta registrar una «OAuth App» de Forja en GitHub (gratis, la registra el usuario una vez) o, más simple, pegar un token personal. Coste: unas 200–300 líneas, 0 MB de RAM y 0 MB de exe (reqwest y el Administrador de credenciales ya están dentro). Conclusión: merece la pena si se quiere publicar o clonar sin salir de Forja; si solo se suben cambios a repos que ya existen, no hace falta nada.
+- **Cuenta de GitHub (contemplado el 21-12-2026; hecha en el hito 14 con token personal).** Subir cambios (push) a GitHub ya funciona sin nada nuevo: Git para Windows trae Git Credential Manager, que pide el inicio de sesión en el navegador la primera vez y guarda el permiso en el Administrador de credenciales. Lo que falta es lo que necesita la API de GitHub: **crear el repositorio en GitHub** desde Forja («Publicar en GitHub»: crea el repo, añade el remoto y hace push) y **clonar uno de tus repos** de una lista. Cómo: iniciar sesión con el flujo de dispositivo de GitHub (Forja enseña un código, se escribe en github.com/login/device y GitHub da un token), guardado en el Administrador de credenciales como las API keys; para ese flujo hace falta registrar una «OAuth App» de Forja en GitHub (gratis, la registra el usuario una vez) o, más simple, pegar un token personal. Coste: unas 200–300 líneas, 0 MB de RAM y 0 MB de exe (reqwest y el Administrador de credenciales ya están dentro). Conclusión: merece la pena si se quiere publicar o clonar sin salir de Forja; si solo se suben cambios a repos que ya existen, no hace falta nada.
 
 - Cada crate añade sus dependencias con `cargo add` al llegar a su hito; los crates vacíos son la estructura prevista.
 - Se compila con el Rust de `..\_rust` usando `compilar.ps1`.

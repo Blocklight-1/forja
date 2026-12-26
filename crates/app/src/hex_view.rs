@@ -27,6 +27,8 @@ pub(crate) struct HexView {
     cursor: u64,
     /// Primera cifra de un byte a medio escribir.
     nibble: Option<u8>,
+    /// Dar el foco al visor en el frame siguiente: en el del clic, egui lo quita al final (clic fuera del enfocado).
+    focus_next: bool,
     goto: String,
     query: String,
     search: Option<job::Job<Option<u64>>>,
@@ -96,6 +98,7 @@ impl HexView {
             backed_up: false,
             cursor: 0,
             nibble: None,
+            focus_next: false,
             goto: String::new(),
             query: String::new(),
             search: None,
@@ -204,8 +207,11 @@ impl HexView {
         let vis = ui.visuals().clone();
         let (weak, text, edited) = (vis.weak_text_color(), vis.text_color(), vis.warn_fg_color);
         let id = ui.make_persistent_id(("hex", &self.path));
-        // Sin un control con este id, egui suelta el foco en el frame siguiente: se apunta a mano.
-        ui.memory_mut(|m| m.interested_in_focus(id, ui.layer_id()));
+        // Sin un control con este id, egui suelta el foco: uno invisible debajo de la tabla, que no quita clics.
+        ui.interact(ui.available_rect_before_wrap(), id, egui::Sense::focusable_noninteractive());
+        if std::mem::take(&mut self.focus_next) {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
         let focused = ui.memory(|m| m.has_focus(id));
         if focused && self.editing {
             let filter = egui::EventFilter { tab: false, horizontal_arrows: true, vertical_arrows: true, escape: false };
@@ -275,8 +281,8 @@ impl HexView {
                         };
                         ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, shown, font.clone(), if changed { edited } else { text });
                         if resp.clicked() {
-                            (self.cursor, self.nibble) = (off, None);
-                            ui.memory_mut(|m| m.request_focus(id));
+                            (self.cursor, self.nibble, self.focus_next) = (off, None, true);
+                            ui.ctx().request_repaint();
                         }
                         ascii.push(if (0x20..0x7f).contains(&b) { b as char } else { '·' });
                         ascii_cols.push(changed);

@@ -166,7 +166,7 @@ impl App {
                     ui.hyperlink_to(format!("{} Crear un token en GitHub", ph::ARROW_SQUARE_OUT), NEW_TOKEN)
                         .on_hover_text("Uno «clásico» con el permiso «repo», o uno de grano fino con Contents y Administration en lectura y escritura");
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut h.token_input).password(true).hint_text("Pega aquí el token").desired_width(200.0));
+                        ui.add(egui::TextEdit::singleline(&mut h.token_input).password(true).hint_text("Pega aquí el token").desired_width((ui.available_width() - 90.0).max(80.0)));
                         let t = h.token_input.trim().to_owned();
                         if ui.add_enabled(!t.is_empty() && !busy, egui::Button::new("Conectar")).clicked() {
                             bg.push(("GitHub: comprobando el token".into(), Box::new(move || GitOut::Hub(HubOut::Login(t.clone(), whoami(&t))))));
