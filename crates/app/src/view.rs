@@ -407,9 +407,8 @@ pub fn editor(
     let gutter = num_w + fold_w + char_w * 0.5;
     let fg = hl.foreground(&opts.theme);
     // Ajuste de línea: columnas que caben (cada carácter mide lo que un «0») y la primera fila de cada línea visible.
-    // shortcut: tabuladores y caracteres anchos cuentan como uno al partir; las flechas ↑↓ van por líneas, no por filas.
+    // Al partir, un tabulador ocupa 4 columnas y un carácter ancho 2 (forja_core::row_starts).
     let wrap_cols = opts.wrap.then(|| (((ui.available_width() - gutter - 16.0) / char_w).floor() as usize).max(20));
-    let segs = |n: usize| wrap_cols.map_or(1, |w| n.div_ceil(w).max(1));
     let mut wrapped = d.wrapped.take().filter(|w| Some(w.1) == wrap_cols && w.0 == d.text.version && w.2 == hidden);
     if let (Some(w), None) = (wrap_cols, &wrapped) {
         let (mut v, mut acc, mut l, mut hi) = (Vec::with_capacity(rows + 1), 0, 0, hidden.iter().peekable());
@@ -420,7 +419,7 @@ pub fn editor(
                 continue;
             }
             v.push(acc);
-            acc += segs(line_len(&d.text.rope, l));
+            acc += forja_core::row_starts(&d.text.rope, l, w).len();
             l += 1;
         }
         v.push(acc);
@@ -436,7 +435,13 @@ pub fn editor(
             (line_of_row(&hidden, vi), row - p[vi])
         }
     };
-    let seg_range = |seg: usize, n: usize| wrap_cols.map_or((0, n), |w| ((seg * w).min(n), ((seg + 1) * w).min(n)));
+    let seg_range = |d: &Doc, seg: usize, line: usize| {
+        let n = line_len(&d.text.rope, line);
+        wrap_cols.map_or((0, n), |w| {
+            let st = forja_core::row_starts(&d.text.rope, line, w);
+            (st.get(seg).copied().unwrap_or(n), st.get(seg + 1).copied().unwrap_or(n))
+        })
+    };
 
     let out = egui::ScrollArea::both().id_salt((&d.path, pane)).auto_shrink(false).show_viewport(ui, |ui, viewport| {
         let avail = ui.available_size();
@@ -459,7 +464,7 @@ pub fn editor(
         // Tramo de línea de una fila: (línea, columnas del tramo, desplazamiento en x de su principio).
         let row_seg = |d: &Doc, row: usize| {
             let (line, seg) = to_line(row);
-            let (s0, s1) = seg_range(seg, line_len(&d.text.rope, line));
+            let (s0, s1) = seg_range(d, seg, line);
             (line, seg, s0, s1, if wrap_cols.is_some() { s0 as f32 * char_w } else { 0.0 })
         };
         let char_at = |ui: &egui::Ui, d: &Doc, p: Pos2| {
@@ -760,10 +765,9 @@ pub fn editor(
 
         // Rectángulo del cursor principal, aunque esté fuera de la vista.
         let col = primary.head - d.text.rope.line_to_char(cur_line);
-        let n = line_len(&d.text.rope, cur_line);
-        let seg = wrap_cols.map_or(0, |w| (col / w).min(segs(n) - 1));
+        let seg = wrap_cols.map_or(0, |w| forja_core::row_starts(&d.text.rope, cur_line, w).partition_point(|&s| s <= col) - 1);
         let row = pre.map_or(row_of_line(&hidden, cur_line), |p| p[row_of_line(&hidden, cur_line)]) + seg;
-        let (s0, s1) = seg_range(seg, n);
+        let (s0, s1) = seg_range(d, seg, cur_line);
         let off = if wrap_cols.is_some() { s0 as f32 * char_w } else { 0.0 };
         let g = lay(ui, d, cur_line, &font, fg, lh, char_w, cols, None, wrap_cols.map(|_| (s0, s1)));
         let x = text_x + g.x(col) - off;

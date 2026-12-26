@@ -29,6 +29,7 @@ mod pdf_view;
 mod search;
 mod search_panel;
 mod soak;
+mod medir;
 mod seti;
 mod settings;
 mod term_view;
@@ -59,6 +60,7 @@ use std::{
 };
 
 fn main() -> eframe::Result {
+    medir::START.get_or_init(std::time::Instant::now);
     // Motor de PDF: el mismo exe, lanzado por Forja como proceso aparte (ver pdf.rs).
     let args: Vec<_> = std::env::args_os().collect();
     if args.len() == 4 && args[1] == "--motor-pdf" {
@@ -97,8 +99,13 @@ fn main() -> eframe::Result {
             // Con un archivo o carpeta en la orden, solo eso; si no, la bienvenida o (Ajustes › General) la carpeta
             // y las pestañas de la última vez. La recuperación de lo no guardado, siempre.
             // `--prueba-larga <segundos>`: la sesión de siempre y el ciclo de uso de soak.rs.
-            let soak = std::env::args().nth(1).filter(|a| a == "--prueba-larga").and_then(|_| std::env::args().nth(2)?.parse::<f64>().ok());
+            // `--medir <segundos> <salida>`: igual, con la medición de medir.rs.
+            let a: Vec<String> = std::env::args().collect();
+            let secs = a.get(2).and_then(|s| s.parse::<f64>().ok());
+            let soak = secs.filter(|_| a[1] == "--prueba-larga");
             app.soak = soak.map(soak::Soak::new);
+            app.measure = secs.filter(|_| a[1] == "--medir").zip(a.get(3)).map(|(s, o)| medir::Measure::new(s, o.into()));
+            let soak = soak.or(app.measure.as_ref().map(|_| 0.0));
             if let Some(arg) = std::env::args_os().nth(1).map(PathBuf::from).filter(|_| soak.is_none()) {
                 if arg.is_dir() { app.set_root(arg) } else { app.open(arg) }
             } else {
@@ -239,6 +246,7 @@ struct App {
     usage: usage::Usage,
     /// Prueba de uso largo en marcha (`--prueba-larga`).
     soak: Option<soak::Soak>,
+    measure: Option<medir::Measure>,
     /// Pestañas cerradas, la última al final (Ctrl+Mayús+T).
     closed: Vec<PathBuf>,
     history: Option<(PathBuf, Result<Vec<git::Commit>, String>)>,
@@ -535,7 +543,6 @@ impl App {
 }
 
 impl eframe::App for App {
-    /// Al cerrar se guarda dónde estaba la ventana, para abrirla igual la próxima vez.
     /// Al cerrar se guardan la sesión (carpeta y pestañas) y dónde estaba la ventana, para abrirlo igual la próxima vez.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         #[cfg(windows)]
@@ -554,6 +561,14 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let t = std::time::Instant::now();
+        self.draw(ui, frame);
+        self.perf(&ui.ctx().clone(), t);
+    }
+}
+
+impl App {
+    fn draw(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // Primer frame (la ventana aún está oculta): se coloca donde estaba al cerrar.
         #[cfg(windows)]
         if self.hwnd.is_none() {

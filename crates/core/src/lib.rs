@@ -100,6 +100,35 @@ pub fn is_word(c: char) -> bool {
     class(c) == 2
 }
 
+/// Columnas que ocupa un carácter al dibujarlo: un tabulador 4 (como lo dibuja egui), los anchos (CJK, emojis) 2.
+fn cols_of(c: char) -> usize {
+    if c == '\t' { 4 } else { unicode_width::UnicodeWidthChar::width(c).unwrap_or(1) }
+}
+
+/// Ajuste de línea: dónde empieza (en caracteres) cada fila de la línea `l` partida en filas de `w` columnas.
+/// La primera es siempre 0.
+pub fn row_starts(r: &Rope, l: usize, w: usize) -> Vec<usize> {
+    let n = line_len(r, l);
+    if n * 4 <= w {
+        return vec![0];
+    }
+    let s = r.line(l);
+    // Solo ASCII y sin tabuladores (lo normal): cada carácter, una columna.
+    if s.len_bytes() == s.len_chars() && !s.chunks().any(|c| c.contains('\t')) {
+        return (0..n.div_ceil(w)).map(|i| i * w).collect();
+    }
+    let (mut v, mut col) = (vec![0], 0);
+    for (i, c) in s.chars().take(n).enumerate() {
+        let k = cols_of(c);
+        if col + k > w && col > 0 {
+            v.push(i);
+            col = 0;
+        }
+        col += k;
+    }
+    v
+}
+
 /// Caracteres de la línea `l` sin el salto final.
 pub fn line_len(r: &Rope, l: usize) -> usize {
     let s = r.line(l);
@@ -462,6 +491,22 @@ impl Buffer {
         out
     }
 
+    /// Añade al final sin paso de deshacer y vacía el historial: seguir un registro. Si no, cada lectura dejaría
+    /// en el deshacer otro paso (hasta 1000) de un archivo que solo se mira.
+    pub fn append_untracked(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let line = self.rope.len_lines() - 1;
+        self.rope.insert(self.rope.len_chars(), text);
+        (self.undo, self.redo, self.group) = (Vec::new(), Vec::new(), Group::None);
+        self.version += 1;
+        self.changed = self.changed.min(line);
+        for view in &mut self.views {
+            view.hidden = None;
+        }
+    }
+
     /// Ordena, junta las que se solapan y deja la principal al final.
     fn normalize(&mut self, v: usize) {
         let len = self.len();
@@ -708,13 +753,13 @@ impl Buffer {
         let hidden = self.hidden(v).to_vec();
         let len = self.len();
         self.move_with(v, extend, |r, s| {
-            let segs = |l: usize| line_len(r, l).div_ceil(w).max(1);
             let mut line = r.char_to_line(s.head);
+            let mut st = row_starts(r, line, w);
             let col = s.head - r.line_to_char(line);
-            let mut seg = (col / w).min(segs(line) - 1);
-            let goal = s.goal.unwrap_or(col - seg * w);
+            let mut seg = st.partition_point(|&p| p <= col) - 1;
+            let goal = s.goal.unwrap_or(col - st[seg]);
             for _ in 0..rows.unsigned_abs() {
-                if rows > 0 && seg + 1 < segs(line) {
+                if rows > 0 && seg + 1 < st.len() {
                     seg += 1;
                 } else if rows < 0 && seg > 0 {
                     seg -= 1;
@@ -722,13 +767,16 @@ impl Buffer {
                     match step_lines(&hidden, line, rows.signum(), r.len_lines()) {
                         None if rows < 0 => return (0, None),
                         None => return (len, None),
-                        Some(t) => (line, seg) = (t, if rows > 0 { 0 } else { segs(t) - 1 }),
+                        Some(t) => {
+                            st = row_starts(r, t, w);
+                            (line, seg) = (t, if rows > 0 { 0 } else { st.len() - 1 });
+                        }
                     }
                 }
             }
             // En una fila que no es la última de su línea, el final es el principio de la siguiente: no se llega.
-            let max = if seg + 1 < segs(line) { seg * w + w - 1 } else { line_len(r, line) };
-            (r.line_to_char(line) + (seg * w + goal).min(max), Some(goal))
+            let max = if seg + 1 < st.len() { st[seg + 1] - 1 } else { line_len(r, line) };
+            (r.line_to_char(line) + (st[seg] + goal).min(max), Some(goal))
         });
     }
 
@@ -1112,6 +1160,24 @@ pub fn step_lines(hidden: &[(usize, usize)], line: usize, n: isize, total: usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_starts_count_tabs_and_wide_chars() {
+        let r = Rope::from_str("abcdefghij\n\tab\tcd\n日本語日本語x\n");
+        assert_eq!(row_starts(&r, 0, 4), vec![0, 4, 8]);
+        assert_eq!(row_starts(&r, 1, 5), vec![0, 2, 4], "cada tabulador ocupa 4");
+        assert_eq!(row_starts(&r, 2, 4), vec![0, 2, 4, 6], "cada carácter ancho ocupa 2");
+        assert_eq!(row_starts(&r, 0, 40), vec![0]);
+    }
+
+    #[test]
+    fn append_untracked_leaves_no_undo() {
+        let mut b = buf("a\n", &[0]);
+        b.type_text(0, "x");
+        b.append_untracked("b\n");
+        assert_eq!(b.rope.to_string(), "xa\nb\n");
+        assert!(!b.undo(0));
+    }
 
     fn buf(text: &str, carets: &[usize]) -> Buffer {
         let mut b = Buffer::new(text);

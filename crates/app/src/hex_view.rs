@@ -2,8 +2,8 @@
 //! trozos que se ven, así que abre archivos enormes. Se puede editar sobrescribiendo bytes (sin insertar ni borrar),
 //! tras un aviso; antes de guardar el primer cambio copia el original en la carpeta de copias de Forja, salvo que se
 //! haya desactivado en Ajustes › General.
-// shortcut: guardar es síncrono; copiar el original de un archivo de varios GB congela la ventana unos segundos.
-// Si molesta, pasarlo a un trabajo en otro hilo.
+// Guardar va en otro hilo (copiar el original de un archivo de varios GB tarda segundos).
+// shortcut: si se cierra Forja a media copia, la copia queda a medias y los cambios sin guardar (el original intacto).
 
 use super::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -32,9 +32,31 @@ pub(crate) struct HexView {
     goto: String,
     query: String,
     search: Option<job::Job<Option<u64>>>,
+    /// Guardando en otro hilo: el trabajo y los cambios que escribe (se siguen viendo hasta que acabe).
+    saving: Option<(job::Job<io::Result<Option<PathBuf>>>, BTreeMap<u64, u8>)>,
     scroll_to: Option<u64>,
     note: Option<Result<String, String>>,
     wake: forja_agent::Wake,
+}
+
+/// Escribe los bytes cambiados en su sitio; si `backup`, antes copia el original y devuelve dónde.
+fn write_edits(path: &Path, edits: &BTreeMap<u64, u8>, backup: bool) -> io::Result<Option<PathBuf>> {
+    let mut dest = None;
+    if backup {
+        let dir = backup::root().join("originales");
+        fs::create_dir_all(&dir)?;
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs());
+        let d = dir.join(format!("{secs}-{}", path.file_name().unwrap_or_default().to_string_lossy()));
+        fs::copy(path, &d)?;
+        dest = Some(d);
+    }
+    let mut f = fs::OpenOptions::new().write(true).open(path)?;
+    for (off, b) in edits {
+        f.seek(SeekFrom::Start(*off))?;
+        f.write_all(&[*b])?;
+    }
+    f.flush()?;
+    Ok(dest)
 }
 
 /// ¿Es binario? Por sus primeros 64 KB, con la misma regla que al abrir texto.
@@ -102,6 +124,7 @@ impl HexView {
             goto: String::new(),
             query: String::new(),
             search: None,
+            saving: None,
             scroll_to: None,
             note: None,
             wake,
@@ -110,7 +133,7 @@ impl HexView {
 
     /// El byte de `off`: el cambiado si lo hay; si no, el del disco (leyendo su trozo si hace falta).
     fn byte(&mut self, off: u64, used: &mut HashSet<u64>) -> Option<u8> {
-        if let Some(b) = self.edits.get(&off) {
+        if let Some(b) = self.edits.get(&off).or_else(|| self.saving.as_ref()?.1.get(&off)) {
             return Some(*b);
         }
         let c = off / CHUNK;
@@ -125,28 +148,16 @@ impl HexView {
         self.chunks[&c].get((off - c * CHUNK) as usize).copied()
     }
 
-    /// Escribe los cambios en el archivo, en su sitio. La primera vez, antes, la copia del original.
+    /// Escribe los cambios en el archivo, en otro hilo; el resultado se ve en el visor. La primera vez, antes, la
+    /// copia del original.
     pub(crate) fn save(&mut self) -> io::Result<()> {
-        if self.edits.is_empty() {
+        if self.edits.is_empty() || self.saving.is_some() {
             return Ok(());
         }
-        if self.backup && !self.backed_up {
-            let dir = backup::root().join("originales");
-            fs::create_dir_all(&dir)?;
-            let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs());
-            let dest = dir.join(format!("{secs}-{}", self.path.file_name().unwrap_or_default().to_string_lossy()));
-            fs::copy(&self.path, &dest)?;
-            self.backed_up = true;
-            self.note = Some(Ok(format!("Copia del original antes del primer cambio: {}", dest.display())));
-        }
-        let mut f = fs::OpenOptions::new().write(true).open(&self.path)?;
-        for (off, b) in &self.edits {
-            f.seek(SeekFrom::Start(*off))?;
-            f.write_all(&[*b])?;
-        }
-        f.flush()?;
-        self.edits.clear();
-        self.chunks.clear();
+        let edits = std::mem::take(&mut self.edits);
+        let (path, backup, e) = (self.path.clone(), self.backup && !self.backed_up, edits.clone());
+        let job = job::Job::spawn("Guardando", self.wake.clone(), move |_| write_edits(&path, &e, backup));
+        self.saving = Some((job, edits));
         Ok(())
     }
 
@@ -178,6 +189,30 @@ impl HexView {
                 want_edit = true;
             }
         });
+        if let Some(r) = self.saving.as_ref().and_then(|(j, _)| j.take()) {
+            let (_, done) = self.saving.take().unwrap();
+            match r {
+                Ok(dest) => {
+                    if let Some(dest) = dest {
+                        self.backed_up = true;
+                        self.note = Some(Ok(format!("Copia del original antes del primer cambio: {}", dest.display())));
+                    }
+                    self.chunks.clear();
+                }
+                Err(e) => {
+                    // Vuelven a quedar sin guardar (los escritos después mandan).
+                    for (o, b) in done {
+                        self.edits.entry(o).or_insert(b);
+                    }
+                    self.note = Some(Err(format!("No se pudo guardar: {e}")));
+                }
+            }
+        } else if self.saving.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.weak("Guardando…");
+            });
+        }
         if let Some(j) = &self.search {
             if j.ui(ui) {
                 j.cancel();
@@ -331,6 +366,14 @@ mod tests {
         h.backup = false;
         h.edits.insert(5, 0x7F);
         h.save().unwrap();
+        assert_eq!(h.byte(5, &mut HashSet::new()), Some(0x7F), "mientras se guarda se sigue viendo el cambio");
+        let r = loop {
+            if let Some(r) = h.saving.as_ref().unwrap().0.take() {
+                break r;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(r.unwrap().is_none(), "sin copia del original");
         let back = fs::read(&p).unwrap();
         assert_eq!((back[5], back.len()), (0x7F, data.len()), "en su sitio, sin cambiar el tamaño");
         fs::remove_file(&p).unwrap();

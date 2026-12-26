@@ -629,9 +629,7 @@ impl App {
             let Some(f) = d.follow.as_mut().filter(|f| f.on) else { continue };
             match doc::read_new(&d.path, f.len) {
                 Ok(Some((text, len))) => {
-                    // shortcut: lo añadido entra en el deshacer; si un registro muy hablador lo hace pesar, añadir sin historial.
-                    let end = d.text.len();
-                    d.text.replace(0, vec![(end, end, text)]);
+                    d.text.append_untracked(&text);
                     f.len = len;
                     d.reveal = Some((d.text.len(), d.text.len()));
                     (d.changed, d.mtime) = (true, mtime(&d.path));
