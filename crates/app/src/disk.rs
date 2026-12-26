@@ -46,8 +46,22 @@ fn from_1252(b: u8) -> char {
 }
 
 /// Carácter de control que no se ve en un texto normal (tabulador y saltos sí son normales).
+#[cfg(test)]
 fn odd(c: char) -> bool {
     (c.is_control() && !matches!(c, '\t' | '\n' | '\r' | '\x0c')) || c == '\0'
+}
+
+/// Cuántos caracteres de `t` cumplen `odd`, mirando los bytes (sin decodificar: en un archivo de 20 MB va varias
+/// veces más rápido). En UTF-8 los de control son un byte < 0x20 o 0x7F, o 0xC2 seguido de 0x80–0x9F.
+fn odd_count(t: &str) -> usize {
+    let (mut n, mut prev) = (0, 0u8);
+    for &x in t.as_bytes() {
+        if (x < 0x20 && !matches!(x, b'\t' | b'\n' | b'\r' | 0x0c)) || x == 0x7f || (prev == 0xc2 && (0x80..=0x9f).contains(&x)) {
+            n += 1;
+        }
+        prev = x;
+    }
+    n
 }
 
 fn utf16(bytes: &[u8], le: bool) -> String {
@@ -72,7 +86,7 @@ pub fn decode(bytes: &[u8]) -> (String, Disk, Option<Warn>) {
     };
     // Bytes NUL o muchos caracteres de control: no es texto, aunque se haya podido leer.
     let total = text.len().max(1);
-    if warn.is_none() && (text.contains('\0') || text.chars().filter(|&c| odd(c)).count() * 100 > total) {
+    if warn.is_none() && (text.contains('\0') || odd_count(&text) * 100 > total) {
         warn = Some(Warn::Binary);
     }
     let crlf = text.contains("\r\n");
@@ -114,7 +128,7 @@ fn guess(bytes: &[u8]) -> (String, bool, Enc, Option<Warn>) {
     }
     // Si al leerlo como Windows-1252 sale texto (casi sin controles), lo es; si no, es binario.
     let text: String = bytes.iter().map(|&b| from_1252(b)).collect();
-    let weird = text.chars().filter(|&c| odd(c)).count();
+    let weird = odd_count(&text);
     let warn = (weird * 100 > text.len().max(1)).then_some(Warn::Binary);
     (text, false, Enc::Win1252, warn)
 }
@@ -154,7 +168,9 @@ pub fn encode(text: &str, disk: Disk) -> io::Result<Vec<u8>> {
 }
 
 pub fn read(path: &Path) -> io::Result<(String, Disk, Option<Warn>)> {
-    Ok(decode(&fs::read(path)?))
+    let bytes = fs::read(path)?;
+    crate::medir::mark("leer del disco");
+    Ok(decode(&bytes))
 }
 
 pub fn write(path: &Path, text: &str, disk: Disk) -> io::Result<()> {
@@ -164,6 +180,13 @@ pub fn write(path: &Path, text: &str, disk: Disk) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn odd_count_matches_chars() {
+        for t in ["hola\tmundo\r\n", "a\u{1}b\u{7f}c\u{85}d\u{9f}é\u{a0}\0", "日本\u{c}x"] {
+            assert_eq!(odd_count(t), t.chars().filter(|&c| odd(c)).count(), "{t:?}");
+        }
+    }
 
     fn roundtrip(bytes: &[u8]) -> (String, Disk, Option<Warn>) {
         let (text, disk, warn) = decode(bytes);

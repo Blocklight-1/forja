@@ -74,7 +74,9 @@ impl App {
         if hex_view::looks_binary(&path) {
             return self.open_hex(path);
         }
-        match disk::read(&path) {
+        let read = disk::read(&path);
+        crate::medir::mark("leer y decodificar");
+        match read {
             Ok((_, _, Some(Warn::Binary))) => self.open_hex(path),
             Ok((text, disk, warn)) => {
                 // Un .svg se ve en el visor web y su código en la pestaña.
@@ -83,6 +85,7 @@ impl App {
                 }
                 forja_config::remember(&mut self.settings.recent_files, &path);
                 self.docs.push(Doc::new(path, &text, disk, warn));
+                crate::medir::mark("texto en memoria");
                 self.active = self.docs.len() - 1;
             }
             Err(e) => self.toasts.fail(format!("No se pudo abrir {}", path.display()), e),

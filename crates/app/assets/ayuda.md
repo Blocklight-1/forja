@@ -472,4 +472,7 @@ Estos son los de serie; se pueden cambiar en Ajustes › Atajos.
 - **El chat no responde**: revisa en Ajustes › Modelos y API keys que la clave está guardada y es de ese proveedor (Forja avisa si no lo parece) y pulsa «Cargar modelos» para probarla.
 - **Un archivo sale en solo lectura**: tiene bytes que no son texto. Lee el aviso de arriba del editor antes de pulsar «Editar igualmente».
 - **El menú Tareas está vacío**: abre la carpeta del proyecto (la que tiene `pubspec.yaml`, `gradlew`, `Cargo.toml` o `package.json`), no una subcarpeta.
+- **Forja se cerró de golpe**: al volver a abrirla, enseña un informe con qué falló y dónde en el código, la versión y el sistema (nunca tus archivos ni claves; tu carpeta personal sale como «~»). Puedes mandarlo por correo, abrir un aviso en GitHub ya rellenado o no mandarlo.
+- **Arranque seguro**: si las dos últimas veces Forja no llegó a abrirse, la siguiente arranca sin extensiones ni las pestañas de la sesión (que siguen guardadas) y lo explica. «Volver a lo normal» la cierra y la abre como siempre.
+- **Los errores** salen con una frase normal; **Ver detalles** (en el aviso o en la campana) enseña el texto técnico completo para copiarlo.
 - **Un archivo cambió fuera y no se ve**: Forja mira el disco al volver a la ventana. El botón de flechas del explorador vuelve a leer las carpetas.

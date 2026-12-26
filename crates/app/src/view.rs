@@ -557,7 +557,10 @@ pub fn editor(
         let first_row = ((viewport.min.y / lh).floor().max(0.0) as usize).min(vrows - 1);
         let last_row = ((viewport.max.y / lh).ceil() as usize).min(vrows - 1);
         let (first_line, last_line) = (to_line(first_row).0, to_line(last_row).0);
-        if !hl.prepare(&mut d.colors, &d.text.rope, &d.path, &opts.theme, first_line, last_line) {
+        let t = std::time::Instant::now();
+        let done = hl.prepare(&mut d.colors, &d.text.rope, &d.path, &opts.theme, first_line, last_line);
+        crate::medir::COLOR_NS.fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        if !done {
             ui.ctx().request_repaint(); // faltan colores: siguen en el próximo frame
         }
 

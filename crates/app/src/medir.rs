@@ -10,8 +10,16 @@ pub(crate) static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new
 /// Pasos del arranque y cuándo acabó cada uno, en ms desde `START`.
 static MARKS: std::sync::Mutex<Vec<(&'static str, f64)>> = std::sync::Mutex::new(Vec::new());
 
-/// Apunta que acaba de terminar un paso del arranque (cuesta lo mismo midiendo o no).
+/// Midiendo (`--medir`): solo entonces se apuntan los pasos.
+pub(crate) static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Tiempo total coloreando (ns), para saber qué parte de cada frame es eso.
+pub(crate) static COLOR_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Apunta que acaba de terminar un paso del arranque, si se está midiendo.
 pub(crate) fn mark(step: &'static str) {
+    if !ON.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let ms = START.get().map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
     MARKS.lock().unwrap().push((step, ms));
 }
@@ -57,6 +65,9 @@ impl App {
         let b = d.text.rope.line_to_char(line);
         d.reveal = Some((b, b));
         m.step += 1;
+        if m.frames.len() == 1 {
+            COLOR_NS.store(0, std::sync::atomic::Ordering::Relaxed); // desde que empiezan los frames medidos
+        }
         if ctx.input(|i| i.time) < m.until {
             return;
         }
@@ -64,6 +75,8 @@ impl App {
         f.sort_by(f64::total_cmp);
         let pct = |p: f64| f[((f.len() - 1) as f64 * p) as usize];
         let mut text: String = MARKS.lock().unwrap().iter().map(|(s, ms)| format!("{s} {ms:.0} ms\n")).collect();
+        let color = COLOR_NS.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6 / f.len() as f64;
+        text += &format!("colorear {color:.2} ms por frame\n");
         text += &format!("primer frame {:.0} ms\nsegundo frame {:.0} ms\n", m.first.first().unwrap_or(&0.0), m.first.get(1).unwrap_or(&0.0));
         text += &format!(
             "ventana {:.0} ms\nescribir {:.0} ms\nframes {}\nmedia {:.2} ms\np50 {:.2} ms\np95 {:.2} ms\nmax {:.2} ms\n",

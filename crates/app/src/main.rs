@@ -29,6 +29,7 @@ mod pdf_view;
 mod search;
 mod search_panel;
 mod soak;
+mod crash;
 mod medir;
 mod seti;
 mod settings;
@@ -61,6 +62,7 @@ use std::{
 
 fn main() -> eframe::Result {
     medir::START.get_or_init(std::time::Instant::now);
+    medir::ON.store(std::env::args().nth(1).is_some_and(|a| a == "--medir"), std::sync::atomic::Ordering::Relaxed);
     // Motor de PDF: el mismo exe, lanzado por Forja como proceso aparte (ver pdf.rs).
     let args: Vec<_> = std::env::args_os().collect();
     if args.len() == 4 && args[1] == "--motor-pdf" {
@@ -69,6 +71,7 @@ fn main() -> eframe::Result {
     if args.len() == 4 && args[1] == "--pdf-clave" {
         std::process::exit(pdf::rekey_worker(Path::new(&args[2]), Path::new(&args[3])));
     }
+    crash::install_hook();
     #[cfg(windows)]
     kill_children_on_exit();
     let icon = egui::IconData { rgba: include_bytes!("../assets/forja-64.rgba").to_vec(), width: 64, height: 64 };
@@ -78,12 +81,14 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             medir::mark("contexto gráfico");
-            let mut app = App { settings: Settings::load(), ..Default::default() };
+            let mut app = App { settings: Settings::load(), safe: crash::begin(), crash_report: crash::pending(), ..Default::default() };
             medir::mark("ajustes y App");
             look::apply(&cc.egui_ctx, &app.settings);
             keys::refresh_labels(&app.settings.keys);
             medir::mark("apariencia y fuentes");
-            app.load_extensions();
+            if !app.safe {
+                app.load_extensions();
+            }
             medir::mark("extensiones");
             app.side_open = app.settings.look.explorer != Side::Hidden;
             app.chat.model = app.settings.default_model.as_deref().and_then(|m| m.split_once('/')).map(|(p, m)| (p.into(), m.into()));
@@ -113,8 +118,9 @@ fn main() -> eframe::Result {
             if let Some(arg) = std::env::args_os().nth(1).map(PathBuf::from).filter(|_| soak.is_none()) {
                 if arg.is_dir() { app.set_root(arg) } else { app.open(arg) }
             } else {
-                let s = std::mem::take(&mut app.settings.session);
-                if app.settings.open_last || soak.is_some() {
+                // En el arranque seguro la sesión ni se abre ni se toca: se guarda tal cual para la próxima vez.
+                let s = if app.safe { Default::default() } else { std::mem::take(&mut app.settings.session) };
+                if !app.safe && (app.settings.open_last || soak.is_some()) {
                     match s.root.clone().filter(|r| r.is_dir()) {
                         Some(root) => {
                             // Ajustes de antes del hito 14: la sesión aún no estaba en `projects`.
@@ -252,6 +258,14 @@ struct App {
     /// Prueba de uso largo en marcha (`--prueba-larga`).
     soak: Option<soak::Soak>,
     measure: Option<medir::Measure>,
+    /// Arranque seguro: los dos anteriores no llegaron a enseñar la ventana (crash.rs).
+    safe: bool,
+    /// Se pulsó «Seguir así» en el aviso del arranque seguro.
+    safe_dismissed: bool,
+    /// Informe del último cierre de golpe, hasta que se elige qué hacer con él.
+    crash_report: Option<String>,
+    /// Ya se ha dibujado el primer frame (el arranque ha terminado).
+    started: bool,
     /// Pestañas cerradas, la última al final (Ctrl+Mayús+T).
     closed: Vec<PathBuf>,
     history: Option<(PathBuf, Result<Vec<git::Commit>, String>)>,
@@ -554,9 +568,11 @@ impl eframe::App for App {
         if let Some(p) = self.hwnd.and_then(placement::get) {
             self.settings.window = Some(p);
         }
-        self.settings.session = self.snapshot();
-        if let Some(root) = self.root.clone() {
-            self.settings.projects.insert(root, self.settings.session.clone());
+        if !self.safe {
+            self.settings.session = self.snapshot();
+            if let Some(root) = self.root.clone() {
+                self.settings.projects.insert(root, self.settings.session.clone());
+            }
         }
         let recent = &self.settings.recent_folders;
         self.settings.projects.retain(|p, _| recent.contains(p));
@@ -568,7 +584,12 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let t = std::time::Instant::now();
         self.draw(ui, frame);
-        self.perf(&ui.ctx().clone(), t);
+        let ctx = ui.ctx().clone();
+        self.notices(&ctx);
+        if !std::mem::replace(&mut self.started, true) {
+            crash::started();
+        }
+        self.perf(&ctx, t);
     }
 }
 
@@ -1351,6 +1372,60 @@ impl App {
 }
 
 /// Entrada de menú con su icono y, a la derecha y atenuado, su atajo.
+impl App {
+    /// El arranque seguro y el informe del último cierre de golpe, cada uno en su ventanita hasta que se elige.
+    fn notices(&mut self, ctx: &egui::Context) {
+        if self.safe && !self.safe_dismissed {
+            let mut normal = false;
+            egui::Window::new(format!("{} Arranque seguro", ph::SHIELD_CHECK)).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_TOP, [0.0, 60.0]).show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.label("Las dos últimas veces Forja no llegó a abrirse. Esta vez ha arrancado sin extensiones y sin las pestañas de la sesión, que siguen guardadas.");
+                ui.horizontal(|ui| {
+                    normal = ui.button("Volver a lo normal").on_hover_text("Cierra Forja y la abre otra vez como siempre").clicked();
+                    if ui.button("Seguir así").clicked() {
+                        self.safe_dismissed = true;
+                    }
+                });
+            });
+            if normal {
+                // Al cerrar no se guarda la sesión (sigue la de antes), y el arranque nuevo ya no es seguro.
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(exe).spawn();
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+        let Some(text) = self.crash_report.clone() else { return };
+        let mut done = None;
+        egui::Window::new(format!("{} Forja se cerró de golpe", ph::WARNING)).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.label("La última vez Forja falló y se cerró. Si mandas este informe, ayudas a arreglarlo. Solo lleva lo de abajo: ningún archivo tuyo ni clave.");
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(&text).monospace().small()).selectable(true));
+            });
+            let (mail, issue) = crash::links(&text, settings::UPDATES_REPO);
+            ui.horizontal(|ui| {
+                if ui.button(format!("{} Mandar por correo", ph::ENVELOPE)).clicked() {
+                    done = Some(Some(mail));
+                }
+                if ui.button(format!("{} Abrir aviso en GitHub", ph::GITHUB_LOGO)).clicked() {
+                    done = Some(Some(issue));
+                }
+                if ui.button("No mandar").clicked() {
+                    done = Some(None);
+                }
+            });
+        });
+        if let Some(url) = done {
+            if let Some(u) = url {
+                ctx.open_url(egui::OpenUrl::new_tab(u));
+            }
+            crash::forget();
+            self.crash_report = None;
+        }
+    }
+}
+
 /// Empieza o deja de seguir el archivo de la pestaña (botón «Seguir» y Ver › Seguir el archivo).
 fn set_follow(d: &mut Doc, on: bool, toasts: &mut parts::Toasts) {
     let partial = d.follow.as_ref().is_some_and(|f| f.partial);
