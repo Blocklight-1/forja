@@ -70,7 +70,8 @@ fn utf16(bytes: &[u8], le: bool) -> String {
 }
 
 /// Texto de unos bytes, cómo guardarlo y si conviene abrirlo en solo lectura.
-pub fn decode(bytes: &[u8]) -> (String, Disk, Option<Warn>) {
+/// Se queda con los bytes: lo normal (UTF-8 sin BOM) no se copia.
+pub fn decode(bytes: Vec<u8>) -> (String, Disk, Option<Warn>) {
     let (text, bom, enc, mut warn) = if let Some(rest) = bytes.strip_prefix(b"\xEF\xBB\xBF") {
         let t = String::from_utf8_lossy(rest).into_owned();
         let broken = std::str::from_utf8(rest).is_err();
@@ -79,10 +80,11 @@ pub fn decode(bytes: &[u8]) -> (String, Disk, Option<Warn>) {
         (utf16(rest, true), true, Enc::Utf16Le, None)
     } else if let Some(rest) = bytes.strip_prefix(b"\xFE\xFF") {
         (utf16(rest, false), true, Enc::Utf16Be, None)
-    } else if let Ok(t) = std::str::from_utf8(bytes) {
-        (t.to_owned(), false, Enc::Utf8, None)
     } else {
-        guess(bytes)
+        match String::from_utf8(bytes) {
+            Ok(t) => (t, false, Enc::Utf8, None),
+            Err(e) => guess(e.as_bytes()),
+        }
     };
     // Bytes NUL o muchos caracteres de control: no es texto, aunque se haya podido leer.
     let total = text.len().max(1);
@@ -90,8 +92,22 @@ pub fn decode(bytes: &[u8]) -> (String, Disk, Option<Warn>) {
         warn = Some(Warn::Binary);
     }
     let crlf = text.contains("\r\n");
-    let text = if crlf { text.replace("\r\n", "\n") } else { text };
+    let text = if crlf { crlf_to_lf(text) } else { text };
     (text, Disk { crlf, bom, enc }, warn)
+}
+
+/// Quita el `\r` de cada `\r\n` en el sitio, sin otra copia del texto.
+fn crlf_to_lf(t: String) -> String {
+    let mut v = t.into_bytes();
+    let mut w = 0;
+    for r in 0..v.len() {
+        if !(v[r] == b'\r' && v.get(r + 1) == Some(&b'\n')) {
+            v[w] = v[r];
+            w += 1;
+        }
+    }
+    v.truncate(w);
+    String::from_utf8(v).expect("quitar un \\r ASCII deja UTF-8 válido")
 }
 
 /// Sin BOM y sin ser UTF-8 válido: UTF-16 si tiene la pinta (un NUL de cada dos bytes), UTF-8 roto si casi todo
@@ -170,7 +186,7 @@ pub fn encode(text: &str, disk: Disk) -> io::Result<Vec<u8>> {
 pub fn read(path: &Path) -> io::Result<(String, Disk, Option<Warn>)> {
     let bytes = fs::read(path)?;
     crate::medir::mark("leer del disco");
-    Ok(decode(&bytes))
+    Ok(decode(bytes))
 }
 
 pub fn write(path: &Path, text: &str, disk: Disk) -> io::Result<()> {
@@ -189,7 +205,7 @@ mod tests {
     }
 
     fn roundtrip(bytes: &[u8]) -> (String, Disk, Option<Warn>) {
-        let (text, disk, warn) = decode(bytes);
+        let (text, disk, warn) = decode(bytes.to_vec());
         if warn.is_none() {
             assert_eq!(encode(&text, disk).unwrap(), bytes, "se guarda igual que estaba");
         }
@@ -220,12 +236,12 @@ mod tests {
     fn warns_on_broken_utf8_and_binary() {
         let mut broken = "ñandú ".repeat(50).into_bytes();
         broken.extend_from_slice(b"\xFF\xFE\xFD roto");
-        let (text, _, warn) = decode(&broken);
+        let (text, _, warn) = decode(broken.clone());
         assert_eq!(warn, Some(Warn::Broken));
         assert!(text.contains('\u{fffd}') && text.starts_with("ñandú"));
-        assert_eq!(decode(b"hola\0mundo").2, Some(Warn::Binary), "con NUL");
+        assert_eq!(decode(b"hola\0mundo".to_vec()).2, Some(Warn::Binary), "con NUL");
         let random: Vec<u8> = (0..4096u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
-        assert_eq!(decode(&random).2, Some(Warn::Binary));
-        assert_eq!(decode(b"").2, None);
+        assert_eq!(decode(random.clone()).2, Some(Warn::Binary));
+        assert_eq!(decode(vec![]).2, None);
     }
 }

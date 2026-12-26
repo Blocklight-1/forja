@@ -63,7 +63,7 @@ fn write_edits(path: &Path, edits: &BTreeMap<u64, u8>, backup: bool) -> io::Resu
 pub(crate) fn looks_binary(path: &Path) -> bool {
     let mut head = Vec::new();
     let ok = fs::File::open(path).and_then(|f| f.take(64 * 1024).read_to_end(&mut head)).is_ok();
-    ok && disk::decode(&head).2 == Some(Warn::Binary)
+    ok && disk::decode(head).2 == Some(Warn::Binary)
 }
 
 /// Posición escrita por el usuario: `0x1F`, `1Fh` o en decimal.
