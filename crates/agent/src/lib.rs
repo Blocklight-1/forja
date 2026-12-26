@@ -794,6 +794,33 @@ pub mod key {
     }
 }
 
+/// Linux: cada clave en un archivo de `claves/` en la carpeta de datos, que solo puede leer el usuario (0600).
+// shortcut: sin el llavero del escritorio (Secret Service); si hace falta, usarlo con un crate.
+#[cfg(not(windows))]
+pub mod key {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    fn file(provider: &str) -> std::path::PathBuf {
+        forja_config::dir().join("claves").join(provider.replace(['/', '\\', '.'], "_"))
+    }
+
+    pub fn load(provider: &str) -> Option<String> {
+        std::fs::read_to_string(file(provider)).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+    }
+
+    pub fn save(provider: &str, key: &str) -> bool {
+        let f = file(provider);
+        let dir = f.parent().unwrap();
+        std::fs::create_dir_all(dir).is_ok()
+            && std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).is_ok()
+            && std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&f).and_then(|mut h| h.write_all(key.as_bytes())).is_ok()
+    }
+
+    pub fn delete(provider: &str) {
+        let _ = std::fs::remove_file(file(provider));
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
