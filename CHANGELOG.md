@@ -12,7 +12,7 @@ Forja crece por hitos. Cada uno se cierra midiendo la memoria: si sube, no sale.
 - **Barra de título oscura** con el modo oscuro.
 - **Menos ruido**: «Seguir» solo encima de `.log` y `.txt` (en los demás, Ver › Seguir el archivo), la ruta solo si el archivo está en una subcarpeta y avisos más cortos en la barra de estado.
 - **Arreglos**: guardar en hexadecimal ya no congela la ventana; seguir un registro no llena el deshacer; el ajuste de línea cuenta bien tabuladores y caracteres anchos; las celdas de CSV con saltos de línea ya no parten la fila.
-- **Linux, experimental**: se compila y pasa los tests en GitHub, sin probar aún en una ventana.
+- **Linux, experimental y sin garantías**: se compila y pasa los tests en GitHub, sin probar aún en una ventana y todavía sin visor web.
 
 ## Hito 14 — diciembre de 2026
 
