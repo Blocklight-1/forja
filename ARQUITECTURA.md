@@ -291,7 +291,7 @@ Cómo quedó (lo que no estaba en el plan):
 - Guía de la primera vez: sale si no había `ajustes.json`; instala sin reiniciar.
 - Ajuste de línea: el ancho de cada carácter se mide con la fuente (un carácter sin glifo sale como un cuadro de una columna).
 - `graphify-out/` (grafo del código, solo análisis local) fuera de git.
-- Probado en la ventana: barra oscura, «Seguir» y Ver › Seguir el archivo, ajuste con tabuladores y anchos, CSV con saltos de línea, «Ver detalles», informe de cierre, arranque seguro y «Volver a lo normal», guía, instalar y desinstalar (con el nombre ForjaPrueba). Sin probar: el hook con un panic de verdad, «Mandar por correo» y «Abrir aviso en GitHub» (abren el navegador o el correo), «Abrir carpeta…» de la guía (diálogo de rustyfiles) y el acceso en el escritorio.
+- Probado en la ventana: barra oscura, «Seguir» y Ver › Seguir el archivo, ajuste con tabuladores y anchos, CSV con saltos de línea, «Ver detalles», informe de cierre, arranque seguro y «Volver a lo normal», guía, instalar y desinstalar (con el nombre ForjaPrueba). Sin probar: el hook con un panic de verdad, «Mandar por correo» y «Abrir aviso en GitHub» (abren el navegador o el correo), «Abrir carpeta…» de la guía y el acceso en el escritorio.
 
 Descartado por ahora: **firmar forja.exe** (certificado 200-400 €/año, o Trusted Signing ~10 $/mes si admite particulares en España; SignPath gratis no vale porque PolyForm no es una licencia de código abierto aprobada). El README explicará el aviso de SmartScreen.
 
