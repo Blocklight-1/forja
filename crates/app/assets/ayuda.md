@@ -463,6 +463,12 @@ Estos son los de serie; se pueden cambiar en Ajustes › Atajos.
 - **Modo portátil**: si junto a `forja.exe` hay una carpeta llamada `portable`, todo lo anterior (ajustes, conversaciones, extensiones, copias, datos del visor web) va dentro de ella en vez de a `%APPDATA%\forja`, y PDFium a `portable\cache`. Así Forja se lleva en un USB sin dejar nada en el equipo. Sin esa carpeta, todo sigue como siempre. Ajustes › Acerca de dice dónde están los datos.
 - **Claves de IA**: Administrador de credenciales de Windows, con nombres `forja/key/<proveedor>`. Se pueden ver o borrar desde el Panel de control.
 
+## Instalar y actualizar
+
+- **Instalar en el equipo**: si abres `forja.exe` desde otra carpeta (por ejemplo, Descargas), Forja pregunta una vez si instalarse: se copia en `%LOCALAPPDATA%\Programs\Forja`, con acceso en el menú Inicio (y en el escritorio, si marcas la casilla) y en «Abrir con», sin ser administrador. «No volver a preguntar» lo deja para Ajustes › General › Sistema, donde también está **Instalar en este equipo**.
+- **Desinstalar**: desde Configuración › Aplicaciones de Windows. Borra el programa, sus accesos y «Abrir con», y pregunta si borrar también tus ajustes.
+- **Actualizar**: al abrir, Forja mira si hay una versión nueva (se quita en Ajustes › General). Si la hay, la campana lo dice con **Actualizar**: la baja, comprueba que su huella coincide con la que da GitHub y la cambia por la que usas, esté donde esté (instalada, suelta o portátil). Luego pregunta si reiniciar; si no, la nueva se usa la próxima vez. Tus ajustes no se tocan. Si la carpeta no deja escribir, instala Forja y actualiza desde la instalada.
+
 ## Problemas frecuentes
 
 - **«No se puede ejecutar esta aplicación en el equipo» al usar «Abrir con»**: en «Abrir con › Buscar otra aplicación» se eligió el acceso directo (`Forja.lnk`) en vez de `forja.exe`. Pulsa **Añadir Forja a «Abrir con»** en Ajustes › General: Forja se apunta con su exe y quita esa entrada rota. Si usas el `forja.exe` de la carpeta de compilación (`target`), cópialo antes a una carpeta fija: al compilar se reescribe y mientras tanto no abre.

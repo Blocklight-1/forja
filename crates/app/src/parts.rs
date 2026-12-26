@@ -179,6 +179,9 @@ pub struct Toasts {
     live: Vec<(String, Option<f64>, bool, Option<String>)>,
     /// Lo avisado en esta sesión, lo último al final: (texto, es un error, detalles técnicos).
     pub log: Vec<(String, bool, Option<String>)>,
+    /// Versión nueva que se puede instalar (sale en la campana con «Actualizar») y si se ha pulsado.
+    pub update: Option<String>,
+    pub update_clicked: bool,
     /// Detalles técnicos abiertos en su ventana («Ver detalles»).
     detail: Option<String>,
     /// Hay avisos que aún no se han mirado en la campana.
@@ -333,7 +336,17 @@ pub fn bell_list(ctx: &egui::Context, t: &mut Toasts, open: &mut bool, bell: Opt
                 t.log.clear();
             }
         });
-        if t.log.is_empty() {
+        if let Some(v) = &t.update {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(ph::ARROW_CIRCLE_UP).color(accent(ui)));
+                ui.label(format!("Forja {v} está publicada"));
+                if ui.button("Actualizar").on_hover_text("La baja, comprueba su huella y la cambia por esta; tus ajustes no se tocan").clicked() {
+                    t.update_clicked = true;
+                }
+            });
+            ui.separator();
+        }
+        if t.log.is_empty() && t.update.is_none() {
             ui.weak("No hay avisos.");
         }
         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {

@@ -223,9 +223,18 @@ impl App {
                 }
                 ui.add_space(8.0);
                 ui.strong("Sistema");
+                if crate::install::installed() {
+                    ui.weak(format!("Instalada en {}. Se desinstala desde Configuración › Aplicaciones.", std::env::current_exe().map(|e| e.display().to_string()).unwrap_or_default()));
+                } else if crate::install::offer() {
+                    ui.horizontal(|ui| {
+                        if ui.button(format!("{} Instalar en este equipo", ph::DOWNLOAD_SIMPLE)).on_hover_text("Se copia en una carpeta fija, con acceso en el menú Inicio y «Abrir con», y se desinstala desde Configuración › Aplicaciones").clicked() {
+                            self.ask_install = Some(false);
+                        }
+                    });
+                }
                 ui.horizontal(|ui| {
                     if ui.button(format!("{} Añadir Forja a «Abrir con»", ph::ARROW_SQUARE_OUT)).on_hover_text("Así sale en el menú «Abrir con» del Explorador para texto, código, imágenes y PDF. No hace falta ser administrador").clicked() {
-                        match crate::open_with::register() {
+                        match std::env::current_exe().map_err(|e| e.to_string()).and_then(|e| crate::open_with::register(&e)) {
                             Ok(m) => self.toasts.add(m),
                             Err(e) => self.toasts.fail("No se pudo", e),
                         }
@@ -263,11 +272,10 @@ impl App {
                 changed |= ui.radio_value(&mut self.settings.open_last, true, "La última carpeta, con sus pestañas").changed();
                 ui.add_space(8.0);
                 ui.strong("Versiones");
-                if UPDATES_REPO.is_empty() {
-                    ui.add_enabled(false, egui::Checkbox::new(&mut self.settings.check_updates, "Avisar en la campana si hay una versión nueva"))
-                        .on_disabled_hover_text("Forja aún no publica versiones en ningún sitio");
-                } else {
-                    changed |= ui.checkbox(&mut self.settings.check_updates, "Avisar en la campana si hay una versión nueva (lo mira al abrir Forja)").changed();
+                let mut on = !self.settings.no_updates;
+                if ui.checkbox(&mut on, "Mirar si hay una versión nueva al abrir Forja (avisa en la campana, con «Actualizar»)").changed() {
+                    self.settings.no_updates = !on;
+                    changed = true;
                 }
                 if changed {
                     if let Err(e) = self.settings.save() {
@@ -276,7 +284,7 @@ impl App {
                 }
                 ui.add_space(8.0);
                 ui.strong("Avisos");
-                let names = [("editar-hex", "Aviso antes de editar un archivo en hexadecimal")];
+                let names = [("editar-hex", "Aviso antes de editar un archivo en hexadecimal"), ("instalar", "Pregunta de instalar Forja en el equipo")];
                 let mut unmute = None;
                 for (key, name) in names {
                     ui.horizontal(|ui| {
@@ -454,16 +462,6 @@ pub(crate) const UPDATES_REPO: &str = "Blocklight-1/forja";
 pub(crate) fn newer(latest: &str, current: &str) -> bool {
     let nums = |v: &str| v.trim_start_matches('v').split('.').map(|n| n.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
     nums(latest) > nums(current)
-}
-
-/// Última versión publicada (etiqueta de la última release de GitHub), si es más nueva que esta. En otro hilo.
-pub(crate) fn check_update() -> Option<String> {
-    let url = format!("https://api.github.com/repos/{UPDATES_REPO}/releases/latest");
-    let client = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(15)).user_agent("forja").build().ok()?;
-    let body = client.get(url).send().ok()?.error_for_status().ok()?.text().ok()?;
-    let v: serde_json::Value = serde_json::from_str(&body).ok()?;
-    let tag = v["tag_name"].as_str()?.to_owned();
-    newer(&tag, env!("CARGO_PKG_VERSION")).then_some(tag)
 }
 
 #[cfg(test)]

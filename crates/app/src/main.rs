@@ -30,6 +30,8 @@ mod search;
 mod search_panel;
 mod soak;
 mod crash;
+mod install;
+mod update;
 mod medir;
 mod seti;
 mod settings;
@@ -71,6 +73,9 @@ fn main() -> eframe::Result {
     if args.len() == 4 && args[1] == "--pdf-clave" {
         std::process::exit(pdf::rekey_worker(Path::new(&args[2]), Path::new(&args[3])));
     }
+    if args.len() == 2 && args[1] == "--desinstalar" {
+        std::process::exit(install::uninstall());
+    }
     crash::install_hook();
     #[cfg(windows)]
     kill_children_on_exit();
@@ -95,11 +100,12 @@ fn main() -> eframe::Result {
             // El hilo de cada servidor LSP despierta la ventana cuando llega algo.
             let ctx = cc.egui_ctx.clone();
             app.lsp.wake = Arc::new(move || ctx.request_repaint());
-            // Versión nueva: una vez al arrancar, solo si se ha activado en Ajustes › General.
-            if app.settings.check_updates && !settings::UPDATES_REPO.is_empty() {
+            // Versión nueva: una vez al arrancar, salvo que se haya quitado en Ajustes › General.
+            update::cleanup();
+            if !app.settings.no_updates && std::env::args().nth(1).is_none_or(|a| !a.starts_with("--")) {
                 let (slot, wake) = (app.update.clone(), app.lsp.wake.clone());
                 std::thread::spawn(move || {
-                    if let Some(v) = settings::check_update() {
+                    if let Some(v) = update::check() {
                         *slot.lock().unwrap() = Some(v);
                         wake();
                     }
@@ -136,6 +142,8 @@ fn main() -> eframe::Result {
             }
             // Recorte del historial local (30 días, 200 MB), sin que la ventana lo espere.
             std::thread::spawn(|| backup::prune(&backup::root(), backup::KEEP_DAYS, backup::KEEP_BYTES));
+            let quiet = app.safe || app.soak.is_some() || app.measure.is_some() || app.settings.muted.iter().any(|m| m == "instalar");
+            app.ask_install = (!quiet && install::offer()).then_some(false);
             medir::mark("sesión abierta");
             Ok(Box::new(app))
         }),
@@ -250,7 +258,13 @@ struct App {
     /// Orden cuyo atajo se está apuntando en Ajustes › Atajos.
     capturing: Option<String>,
     /// Versión nueva encontrada al arrancar (si se pidió avisar).
-    update: Slot<String>,
+    update: Slot<update::Release>,
+    /// La versión nueva avisada, mientras no se actualice.
+    release: Option<update::Release>,
+    /// Bajando la versión nueva.
+    updating: Option<job::Job<Result<PathBuf, String>>>,
+    /// Ya bajada y cambiada: se pregunta si reiniciar.
+    updated: Option<(String, PathBuf)>,
     /// Texto del buscador de Ajustes.
     settings_query: String,
     /// Panel de consumo (Ver › Consumo).
@@ -266,6 +280,8 @@ struct App {
     crash_report: Option<String>,
     /// Ya se ha dibujado el primer frame (el arranque ha terminado).
     started: bool,
+    /// Preguntar si instalar Forja en el equipo: `Some(acceso en el escritorio)` mientras se pregunta.
+    ask_install: Option<bool>,
     /// Pestañas cerradas, la última al final (Ctrl+Mayús+T).
     closed: Vec<PathBuf>,
     history: Option<(PathBuf, Result<Vec<git::Commit>, String>)>,
@@ -627,9 +643,12 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.soak(ctx);
-        if let Some(v) = self.update.lock().unwrap().take() {
-            self.toasts.add(format!("Hay una versión nueva de Forja: {v}. Está en github.com/{}/releases", settings::UPDATES_REPO));
+        if let Some(r) = self.update.lock().unwrap().take() {
+            self.toasts.add(format!("Hay una versión nueva de Forja: {}. Mira la campana para actualizar.", r.version));
+            self.toasts.update = Some(r.version.clone());
+            self.release = Some(r);
         }
+        self.update_poll();
         self.backups(ctx);
         self.git_poll();
         // Archivos o carpetas soltados en la ventana: una carpeta pasa a ser la abierta; los archivos, pestañas.
@@ -1395,6 +1414,70 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
+        if let Some(mut desktop) = self.ask_install {
+            let mut pick = None;
+            egui::Window::new(format!("{} ¿Instalar Forja en este equipo?", ph::DOWNLOAD_SIMPLE)).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.set_max_width(440.0);
+                let dir = install::target().and_then(|t| t.parent().map(|p| p.display().to_string())).unwrap_or_default();
+                ui.label(format!("Forja se copia en {dir}, con acceso en el menú Inicio y en «Abrir con». Se desinstala desde Configuración › Aplicaciones. No hace falta ser administrador."));
+                ui.checkbox(&mut desktop, "Acceso también en el escritorio");
+                ui.horizontal(|ui| {
+                    if ui.button("Instalar").clicked() {
+                        pick = Some(1);
+                    }
+                    if ui.button("Ahora no").clicked() {
+                        pick = Some(2);
+                    }
+                    if ui.button("No volver a preguntar").on_hover_text("Se puede instalar más tarde desde Ajustes › General").clicked() {
+                        pick = Some(3);
+                    }
+                });
+            });
+            self.ask_install = Some(desktop);
+            match pick {
+                Some(1) => {
+                    self.ask_install = None;
+                    self.install(ctx, desktop);
+                }
+                Some(2) => self.ask_install = None,
+                Some(3) => {
+                    self.ask_install = None;
+                    self.settings.muted.push("instalar".into());
+                    if let Err(e) = self.settings.save() {
+                        self.toasts.fail("No se pudieron guardar los ajustes", e);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some((v, exe)) = self.updated.clone() {
+            let mut pick = None;
+            egui::Window::new(format!("{} Forja {v} está lista", ph::ARROW_CLOCKWISE)).collapsible(false).resizable(false).anchor(egui::Align2::RIGHT_BOTTOM, [-16.0, -40.0]).show(ctx, |ui| {
+                ui.set_max_width(360.0);
+                ui.label("¿Reiniciar ahora? Vuelven las pestañas y lo que no estaba guardado. Si no, la versión nueva se usa la próxima vez que abras Forja.");
+                ui.horizontal(|ui| {
+                    if ui.button("Reiniciar ahora").clicked() {
+                        pick = Some(true);
+                    }
+                    if ui.button("Más tarde").clicked() {
+                        pick = Some(false);
+                    }
+                });
+            });
+            match pick {
+                Some(true) => {
+                    self.settings.session = self.snapshot();
+                    let _ = self.settings.save();
+                    match std::process::Command::new(&exe).spawn() {
+                        Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                        Err(e) => self.toasts.fail("No se pudo abrir la versión nueva", e),
+                    }
+                    self.updated = None;
+                }
+                Some(false) => self.updated = None,
+                None => {}
+            }
+        }
         let Some(text) = self.crash_report.clone() else { return };
         let mut done = None;
         egui::Window::new(format!("{} Forja se cerró de golpe", ph::WARNING)).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
@@ -1422,6 +1505,47 @@ impl App {
             }
             crash::forget();
             self.crash_report = None;
+        }
+    }
+}
+
+impl App {
+    /// «Actualizar» en la campana, la descarga en marcha y, al acabar, «¿Reiniciar ahora?».
+    fn update_poll(&mut self) {
+        if std::mem::take(&mut self.toasts.update_clicked) && self.updating.is_none() {
+            match self.release.as_ref().and_then(|r| r.asset.clone()) {
+                Some((url, sha)) => {
+                    self.toasts.add("Bajando la versión nueva de Forja…");
+                    self.updating = Some(job::Job::spawn("Bajando la versión nueva", self.lsp.wake.clone(), move |_| update::download(&url, &sha)));
+                }
+                None => self.toasts.error(format!("Esa versión no trae Forja para este sistema: mírala en github.com/{}/releases", settings::UPDATES_REPO)),
+            }
+        }
+        if let Some(r) = self.updating.as_ref().and_then(|j| j.take()) {
+            self.updating = None;
+            match r {
+                Ok(exe) => {
+                    let v = self.release.take().map(|r| r.version).unwrap_or_default();
+                    self.toasts.update = None;
+                    self.updated = Some((v, exe));
+                }
+                Err(e) => self.toasts.fail("No se pudo actualizar Forja", e),
+            }
+        }
+    }
+
+    /// Instala Forja y se cambia a la instalada: guarda antes la sesión para que la nueva abra lo mismo.
+    pub(crate) fn install(&mut self, ctx: &egui::Context, desktop: bool) {
+        match install::install(desktop) {
+            Ok(exe) => {
+                self.settings.session = self.snapshot();
+                let _ = self.settings.save();
+                match std::process::Command::new(&exe).spawn() {
+                    Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                    Err(e) => self.toasts.fail(format!("Instalada en {}, pero no se pudo abrir", exe.display()), e),
+                }
+            }
+            Err(e) => self.toasts.fail("No se pudo instalar Forja", e),
         }
     }
 }

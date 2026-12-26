@@ -251,8 +251,9 @@ pub struct Settings {
     pub blame: bool,
     /// Atajos cambiados en Ajustes › Atajos: orden → atajo («» = sin atajo). Las demás, el de serie.
     pub keys: std::collections::HashMap<String, String>,
-    /// Mirar al arrancar si hay una versión nueva de Forja (desactivado de serie).
-    pub check_updates: bool,
+    /// No mirar al arrancar si hay una versión nueva de Forja (de serie sí se mira). Sustituye a `check_updates`,
+    /// que estaba desactivado de serie y se guardaba en todos los `ajustes.json`: ese campo ya no se lee.
+    pub no_updates: bool,
     pub look: Look,
     /// Diseños guardados por el usuario.
     pub mine: Vec<Look>,
@@ -668,6 +669,12 @@ mod tests {
 #[cfg(test)]
 mod portable_tests {
     use super::*;
+
+    #[test]
+    fn updates_on_even_with_old_settings() {
+        let old: Settings = serde_json::from_str(r#"{"check_updates":false}"#).unwrap();
+        assert!(!old.no_updates, "lo que se guardaba antes no apaga el aviso");
+    }
 
     #[test]
     fn portable_only_with_its_folder() {
