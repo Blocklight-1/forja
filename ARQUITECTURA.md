@@ -174,17 +174,16 @@ Fallos conocidos del hito 12 (encontrados al repasar el 21-12-2026; arreglados e
 - `write_file` de las extensiones no mira el modo restringido: una extensión con permiso de disco escribe en una carpeta en la que aún no se confía.
 
 Pendiente tras el hito 13:
-- Atajos del propio editor (Ctrl+D, Ctrl+/, flechas…): aún fijos.
-- Visor de PDF: contraseñas, seleccionar entre páginas y la versión de Linux de PDFium.
-- Terminal: ratón dentro de los programas; en Linux, matar los hijos de cada proceso.
-- Ajuste de línea: las flechas ↑↓ van por líneas, no por filas; tabuladores y caracteres anchos cuentan como uno al partir.
+- Visor de PDF: la versión de Linux de PDFium (contraseñas y selección entre páginas, hechas en el hito 14).
+- Terminal: en Linux, matar los hijos de cada proceso (el ratón, hecho en el hito 14).
+- Ajuste de línea: tabuladores y caracteres anchos cuentan como uno al partir (↑↓ por filas, hecho en el hito 14).
 - Pistas en línea solo en archivos de hasta 5000 líneas.
 - Paréntesis de colores: también cuentan los de cadenas y comentarios de varias líneas.
 - Selección en columna (Mayús+Alt+arrastrar) y soltar archivos en la ventana: sin probar en la ventana (la herramienta de pruebas no puede hacer esos gestos).
 - Aviso de versión nueva: falta el repositorio público (constante `UPDATES_REPO`).
 - Uso largo: en una vuelta la RAM subió despacio de 46,0 a 49,3 MB antes de bajar; mirarlo con una ejecución más larga.
 - Linux: lo de Windows va tras `#[cfg(windows)]` con alternativa, pero nada se ha compilado ni probado en Linux.
-- La carpeta `..\forja-base` es un worktree de git en el commit de antes del hito, para medir la RAM uno junto al otro: se puede quitar con `git worktree remove ../forja-base`.
+- La carpeta `..\forja-base` es un worktree de git en el commit de antes del hito 14 (b96544d), para medir la RAM uno junto al otro: se puede quitar con `git worktree remove ../forja-base`.
 
 ## Hito 14 (decidido en entrevista el 25-12-2026, hecho el 25 y 26-12-2026)
 
@@ -236,7 +235,19 @@ Cada hito acaba con una medición de RAM (memoria privada, ventana maximizada co
 | 9 | 41 MB (editor dividido, chat con NVIDIA NIM y servidor de Dart abiertos; exe de 21 MB) |
 | 12 | Sin extensiones, lo mismo que justo antes del hito, medidos uno junto al otro: ventana pequeña 34,7 (antes 34,7); maximizada en el monitor del portátil (1920×1080 al 125 %) 44,4 (antes 44,0). Con extensiones de VS Code instaladas sube lo que pesan sus datos: +3–4 MB con la de JavaScript (gramática grande y snippets), +0,2 MB con una gramática pequeña. Con el diseño 1 (fuentes de Windows) unos 41 MB en ventana pequeña. Exe de 25 MB (23 antes de las extensiones con código). En reposo, CPU a cero |
 | 13 | Medido uno junto al otro con la versión de antes del hito (`medir-ram.ps1`: diseño 7, archivo pequeño, sin extensiones): ventana pequeña 38,1 (antes 38,1); maximizada 45,5 (antes 45,3). Las cifras absolutas son algo más altas que en el hito 12 porque el guion abre un `.rs` con colores en vez de un texto. Exe de 33,0 MB (25,0 antes: +3,9 PDFium comprimido, +1,2 pdfium-render, +1,2 el terminal, +1,3 formatos de imagen, +0,3 wry). Cerrados, los visores web, de PDF y de imágenes no gastan nada; abiertos, visor web ~100 MB en 6 procesos y motor de PDF ~4 MB. Prueba de uso largo: no crece (45,1 → 45,4 MB en 50 s) |
+| 14 | Medido uno junto al otro con la versión de antes del hito (`medir-ram.ps1`): ventana pequeña 38,1 (antes 38,1); maximizada 45,6 (antes 45,5). Exe de 34,6 MB (33,0 antes: +1,1 lopdf y sus dependencias, el resto lo nuevo). Cerrados, los visores nuevos (CSV, hexadecimal, respuesta .http) no gastan nada; abierto, el hexadecimal guarda solo los trozos de 64 KB que se ven. Prueba de uso largo: no crece (45,2 → 38,1 MB en 50 s) |
 | 10 | 37,5 MB con un archivo pequeño (el editor anterior, 37,7). Con uno de 100 000 líneas: 39–41 MB, se abre en menos de 1,5 s y en reposo gasta un tic de CPU cada 10 s; el anterior tardaba más de 4 s en abrirlo, gastaba 640 MB, 1,5 s de CPU cada 10 s en reposo y ~130 ms por AvPág (ahora ~35 ms, lo mismo que un frame vacío de egui en este equipo) |
+
+Pendiente tras el hito 14:
+- GitHub: probado solo hasta rechazar un token falso; falta probar con un token de verdad publicar y clonar. El inicio de sesión con código (github.com/login/device), más adelante.
+- Mensaje de commit con la IA: probado el botón y su aviso, no la llamada al modelo (gasta la cuenta del usuario).
+- Hexadecimal: guardar es síncrono (con archivos de GB la copia del original congela la ventana unos segundos); solo sobrescribe bytes, sin insertar ni borrar.
+- CSV: una fila por línea (las celdas entre comillas con saltos de línea dentro se ven partidas).
+- .http: sin variables ni entornos.
+- Seguir: lo añadido entra en el deshacer; con un registro muy hablador, añadir sin historial.
+- Terminal: el ratón en modo X10 solo hasta la columna 95.
+- Atajos: los básicos del editor (flechas, Inicio/Fin, deshacer, seleccionar todo) siguen fijos.
+- Lo de antes que sigue: tabuladores y caracteres anchos al partir con el ajuste de línea, pistas en línea hasta 5000 líneas, paréntesis de colores en cadenas, gestos sin probar (selección en columna, soltar archivos), repositorio para el aviso de versiones, Linux sin compilar.
 
 ## Notas
 
