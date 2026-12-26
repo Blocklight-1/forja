@@ -1,7 +1,6 @@
 //! CSV como tabla: ver y editar celdas (doble clic), cabecera fija y ordenar al verla (el archivo no cambia de orden).
-//! No guarda una copia de la tabla: cada frame lee del texto solo las filas que se ven.
-// shortcut: una fila por línea; una celda entre comillas con saltos de línea dentro se ve partida. Si hace falta,
-// indexar las filas al abrir.
+//! No guarda una copia de la tabla: cada frame lee del texto solo las filas que se ven. Una fila puede ocupar varias
+//! líneas (celdas entre comillas con saltos de línea dentro): se apunta en qué línea empieza cada una.
 
 use eframe::egui::{self, Align2, Color32, Rect, Sense, vec2};
 use forja_core::{Buffer, Sel};
@@ -16,6 +15,32 @@ pub struct CsvView {
     edit: Option<(usize, usize, String, bool)>,
     /// Ancho de cada columna, calculado con las primeras filas.
     widths: Vec<f32>,
+    /// Versión del texto y línea en la que empieza cada fila (la 0, la cabecera), más una de cierre.
+    index: (u64, Vec<u32>),
+}
+
+/// Línea en la que empieza cada fila, y al final la línea donde acabaría una más: un salto de línea entre comillas
+/// no corta la fila. La última línea vacía (el salto final) no es una fila.
+fn records(r: &forja_core::Rope) -> Vec<u32> {
+    let (mut v, mut line, mut quoted) = (vec![0u32], 0u32, false);
+    for ch in r.chunks() {
+        for c in ch.bytes() {
+            match c {
+                b'"' => quoted = !quoted,
+                b'\n' => {
+                    line += 1;
+                    if !quoted {
+                        v.push(line);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if *v.last().unwrap() as usize != r.len_lines() - 1 || forja_core::line_len(r, r.len_lines() - 1) > 0 {
+        v.push(r.len_lines() as u32);
+    }
+    v
 }
 
 pub fn is_csv(p: &Path) -> bool {
@@ -57,10 +82,16 @@ pub fn join(cells: &[String], d: char) -> String {
     cells.iter().map(q).collect::<Vec<_>>().join(&d.to_string())
 }
 
-fn line(b: &Buffer, l: usize) -> String {
+/// Caracteres de la fila que va de la línea `a` a la `b` (sin incluirla), sin el salto final.
+fn span(b: &Buffer, a: usize, z: usize) -> (usize, usize) {
     let r = &b.rope;
-    let a = r.line_to_char(l);
-    r.slice(a..a + forja_core::line_len(r, l)).to_string().trim_end_matches('\r').to_owned()
+    (r.line_to_char(a), r.line_to_char(z - 1) + forja_core::line_len(r, z - 1))
+}
+
+/// Texto de la fila que va de la línea `a` a la `z` (sin incluirla).
+fn record(b: &Buffer, a: usize, z: usize) -> String {
+    let (s, e) = span(b, a, z);
+    b.rope.slice(s..e).to_string().replace("\r\n", "\n").trim_end_matches('\r').to_owned()
 }
 
 /// Para ordenar: como números si lo son las dos, si no como texto sin distinguir mayúsculas.
@@ -74,13 +105,17 @@ fn compare(a: &str, b: &str) -> std::cmp::Ordering {
 impl CsvView {
     /// Dibuja la tabla. `true` si se cambió alguna celda.
     pub fn ui(&mut self, ui: &mut egui::Ui, b: &mut Buffer, path: &Path, readonly: bool) -> bool {
-        let r = &b.rope;
-        // La última línea vacía (el salto final) no es una fila.
-        let lines = r.len_lines() - usize::from(forja_core::line_len(r, r.len_lines() - 1) == 0);
-        if lines == 0 {
+        let version = b.version;
+        if self.index.0 != version || self.index.1.is_empty() {
+            self.index = (version, records(&b.rope));
+        }
+        let ix = &self.index.1;
+        let lines = ix.len() - 1;
+        if lines == 0 || b.rope.len_chars() == 0 {
             ui.weak("El archivo está vacío.");
             return false;
         }
+        let line = |b: &Buffer, i: usize| record(b, ix[i] as usize, ix[i + 1] as usize);
         let header_text = line(b, 0);
         let d = delimiter(path, &header_text);
         let header = fields(&header_text, d);
@@ -96,7 +131,6 @@ impl CsvView {
             self.widths = w.iter().map(|&n| (n.clamp(3, 40) as f32 + 1.5) * cw).collect();
         }
         let rows = lines - 1;
-        let version = b.version;
         if let Some((col, asc, v, order)) = &mut self.sort {
             if *v != version {
                 let keys: Vec<String> = (1..lines).map(|l| fields(&line(b, l), d).into_iter().nth(*col).unwrap_or_default()).collect();
@@ -140,13 +174,15 @@ impl CsvView {
                     let cells = fields(&line(b, l), d);
                     ui.horizontal(|ui| {
                         let (num, _) = ui.allocate_exact_size(vec2(8.0 * cw, rh), Sense::hover());
-                        ui.painter().text(num.right_center() - vec2(cw, 0.0), Align2::RIGHT_CENTER, (l + 1).to_string(), font.clone(), weak);
+                        // El número de línea del archivo donde empieza la fila.
+                        ui.painter().text(num.right_center() - vec2(cw, 0.0), Align2::RIGHT_CENTER, (ix[l] + 1).to_string(), font.clone(), weak);
                         for (i, w) in self.widths.iter().enumerate() {
                             let (rect, resp) = ui.allocate_exact_size(vec2(*w, rh), Sense::click());
                             let value = cells.get(i).map_or("", |s| s.as_str());
                             match &mut self.edit {
                                 Some((el, ec, t, first)) if *el == l && *ec == i => {
-                                    let te = ui.put(rect, egui::TextEdit::singleline(t).font(font.clone()).margin(vec2(4.0, 2.0)));
+                                    let te = if t.contains('\n') { egui::TextEdit::multiline(t) } else { egui::TextEdit::singleline(t) };
+                                    let te = ui.put(rect, te.font(font.clone()).margin(vec2(4.0, 2.0)));
                                     if std::mem::take(first) {
                                         te.request_focus();
                                     }
@@ -157,7 +193,7 @@ impl CsvView {
                                     }
                                 }
                                 _ => {
-                                    cell(ui, rect, value, &font, text, grid);
+                                    cell(ui, rect, &value.replace('\n', " ↵ "), &font, text, grid);
                                     let resp = if value.chars().count() as f32 * cw > *w { resp.on_hover_text(value) } else { resp };
                                     if resp.double_clicked() && !readonly {
                                         self.edit = Some((l, i, value.to_owned(), true));
@@ -186,8 +222,7 @@ impl CsvView {
                 }
                 cells.resize(cells.len().max(col + 1), String::new());
                 cells[col] = value;
-                let a = b.rope.line_to_char(l);
-                let end = a + line(b, l).chars().count();
+                let (a, end) = span(b, ix[l] as usize, ix[l + 1] as usize);
                 b.set_sels(0, vec![Sel::new(a, end)]);
                 b.paste(0, &join(&cells, d));
                 return true;
@@ -223,9 +258,17 @@ mod tests {
     }
 
     #[test]
+    fn rows_with_line_breaks_inside_quotes() {
+        let b = Buffer::new("n,v\nuno,\"a\nb\"\ndos,2\n");
+        assert_eq!(records(&b.rope), [0, 1, 3, 4]);
+        assert_eq!(fields(&record(&b, 1, 3), ','), ["uno", "a\nb"]);
+        assert_eq!(records(&Buffer::new("n,v\nuno,1").rope), [0, 1, 2], "sin salto final");
+    }
+
+    #[test]
     fn edit_cell_keeps_the_rest() {
         let mut b = Buffer::new("n,v\nuno,1\ndos,2\n");
-        let mut cells = fields(&line(&b, 2), ',');
+        let mut cells = fields(&record(&b, 2, 3), ',');
         cells[1] = "3,5".into();
         let a = b.rope.line_to_char(2);
         b.set_sels(0, vec![Sel::new(a, a + 5)]);
