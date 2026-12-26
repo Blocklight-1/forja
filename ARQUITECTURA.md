@@ -244,7 +244,7 @@ Pendiente tras el hito 15:
 - Rendimiento: el arranque depende sobre todo de eframe (ventana y OpenGL); bajar AvPág en archivos enormes con colores pediría colorear en otro hilo.
 - Proyecto de cada archivo (LSP) guardado: si se crea un Cargo.toml (o similar) con el archivo abierto, no se entera hasta reabrir Forja.
 - Hexadecimal: si se cierra Forja a media copia del original, la copia queda a medias (el original intacto).
-- Linux: experimental, sin probar en una ventana. Firmar el exe, el depurador y el «modo guion», más adelante.
+- Linux: experimental, sin probar en una ventana y **sin visor web** (decidido el 26-12-2026: wry solo en Windows; en Linux necesitaría GTK y WebKit, y «Visor web» avisa de que no está). Firmar el exe, el depurador y el «modo guion», más adelante.
 
 Pendiente tras el hito 14 (lo que sigue abierto):
 - GitHub: probado solo hasta rechazar un token falso; falta probar con un token de verdad publicar y clonar. El inicio de sesión con código (github.com/login/device), más adelante.

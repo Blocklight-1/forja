@@ -33,9 +33,10 @@ sha2 = "0.11.3"
 similar = "3.3.0"
 # Extensiones con código: WebAssembly aislado; «validate» comprueba cada .wasm antes de ejecutarlo y «portable-dispatch» ejecuta en bucle (sin depender de llamadas en cola, que pueden desbordar la pila).
 wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "portable-dispatch"] }
-wry = { version = "0.58.2", default-features = false }
 
 [target."cfg(windows)".dependencies]
+# El visor web, solo en Windows (WebView2); en Linux necesitaría GTK y WebKit.
+wry = { version = "0.58.2", default-features = false }
 windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_Time", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]

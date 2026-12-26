@@ -40,7 +40,28 @@ mod term_view;
 mod terminal;
 mod usage;
 mod view;
+#[cfg(windows)]
 mod web;
+/// Linux: sin visor web por ahora (wry necesitaría GTK y WebKit); al abrirlo, dice que no está.
+#[cfg(not(windows))]
+mod web {
+    pub(crate) struct Web {
+        pub(crate) edit: String,
+    }
+
+    impl Web {
+        pub(crate) fn new(_: &eframe::Frame, _: &str) -> Result<Web, String> {
+            Err("el visor web aún no está en la versión de Linux".into())
+        }
+        pub(crate) fn go(&mut self, url: &str) {
+            self.edit = url.to_owned();
+        }
+        pub(crate) fn reload(&self) {}
+        pub(crate) fn ui(&mut self, _: &mut eframe::egui::Ui, _: bool) -> bool {
+            false
+        }
+    }
+}
 mod window;
 
 use eframe::egui;
