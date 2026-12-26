@@ -103,6 +103,7 @@ pub fn prune(root: &Path, days: u64, bytes: u64) {
 
 /// Fecha legible de una versión, «21-12-2026 14:05:09»: la hora local en Windows; en el resto, en UTC.
 pub fn when(ms: u64) -> String {
+    #[cfg(windows)]
     let t = UNIX_EPOCH + Duration::from_millis(ms);
     #[cfg(windows)]
     {

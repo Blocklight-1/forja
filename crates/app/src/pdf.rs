@@ -9,8 +9,9 @@
 //! Poner o quitar la contraseña (`forja --pdf-clave <entrada> <salida>`, contraseñas actual y nueva por su
 //! entrada, una por línea) va con lopdf, también en un proceso aparte: PDFium no sabe cifrar.
 
+#[cfg(any(windows, test))]
+use std::fs;
 use std::{
-    fs,
     io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
 };
@@ -23,6 +24,7 @@ const PDFIUM: (&[u8], &str, &str) = (
     "1e87882fd4e480fc1ced12d6fb5c1b39f0d920f00a228832422cc8bbc128cb8f",
 );
 
+#[cfg(windows)]
 fn sha256(data: &[u8]) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()

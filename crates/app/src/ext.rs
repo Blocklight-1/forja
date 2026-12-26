@@ -285,6 +285,8 @@ mod tests {
         assert!(run(b"no es wasm", job(&[])).error.unwrap().contains("no es válido"));
         // Rutas que se salen de la carpeta: nunca.
         let h = Host { job: job(&["disco"]), out: Out::default() };
-        assert!(h.inside("../fuera").is_none() && h.inside("C:\\x").is_none() && h.inside("sub/a.txt").is_some());
+        assert!(h.inside("../fuera").is_none() && h.inside("sub/a.txt").is_some());
+        #[cfg(windows)]
+        assert!(h.inside("C:\\x").is_none(), "en Linux «C:\\x» es un nombre de archivo normal, dentro de la carpeta");
     }
 }

@@ -184,6 +184,7 @@ struct App {
     #[cfg(windows)]
     hwnd: Option<windows_sys::Win32::Foundation::HWND>,
     /// Maximizar en cuanto la ventana sea visible (estaba maximizada al cerrar).
+    #[cfg_attr(not(windows), allow(dead_code))]
     pending_max: bool,
     root: Option<PathBuf>,
     /// Contenido de cada carpeta desplegada, para no leer el disco en cada frame.

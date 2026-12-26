@@ -4,6 +4,7 @@
 //! aplicación en el equipo»). En Linux, un `forja.desktop` en ~/.local/share/applications.
 
 /// Extensiones que se ofrecen (Forja abre cualquier texto; estas son las que tiene sentido proponer).
+#[cfg(windows)]
 const TYPES: &[&str] = &[
     "txt", "md", "markdown", "log", "csv", "tsv", "json", "toml", "yaml", "yml", "xml", "ini", "cfg", "conf", "http", "rest",
     "rs", "dart", "kt", "kts", "java", "gradle", "py", "js", "ts", "jsx", "tsx", "html", "htm", "css", "c", "h", "cpp", "hpp",

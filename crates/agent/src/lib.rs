@@ -821,6 +821,7 @@ pub mod key {
         let _ = std::fs::remove_file(file(provider));
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
