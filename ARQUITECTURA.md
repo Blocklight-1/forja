@@ -249,6 +249,24 @@ Pendiente tras el hito 14:
 - Atajos: los básicos del editor (flechas, Inicio/Fin, deshacer, seleccionar todo) siguen fijos.
 - Lo de antes que sigue: tabuladores y caracteres anchos al partir con el ajuste de línea, pistas en línea hasta 5000 líneas, paréntesis de colores en cadenas, gestos sin probar (selección en columna, soltar archivos), repositorio para el aviso de versiones, Linux sin compilar.
 
+## Plan del hito 15: fallos, rendimiento y facilidad de uso (decidido en entrevista el 26-12-2026, sin empezar)
+
+1. **Instalarse en una carpeta fija**: si el exe se abre fuera de `%LOCALAPPDATA%\Programs\Forja`, pregunta una vez «¿Instalar Forja en este equipo?» (sí / ahora no / no volver a preguntar); también desde Ajustes. Crea acceso en Inicio y, con casilla, en el escritorio; se apunta en «Abrir con»; sale en Configuración › Aplicaciones para desinstalarlo (borra exe, accesos y «Abrir con», y pregunta si borrar también los ajustes). Sin administrador.
+2. **Actualizarse desde Forja**: mirar si hay versión nueva pasa a estar activado de serie (una consulta a GitHub al abrir; se quita en Ajustes › General). Aviso en la campana con «Actualizar»: descarga en segundo plano, comprueba la huella SHA-256 de GitHub y pregunta «¿Reiniciar ahora?» (vuelven pestañas y lo no guardado); si no, se cambia al cerrar Forja.
+3. **Guía de la primera vez** (se puede saltar): claro u oscuro y diseño; instalar en el equipo (si no lo está); añadir una IA (opcional); abrir una carpeta y dónde están F1 y la paleta.
+4. **Barra de título oscura** cuando Forja está en oscuro (la pinta Windows según su propio modo; se le pide que siga el de Forja). Solo Windows.
+5. **Informe al cerrarse de golpe**: se guarda qué falló y dónde en el código, versión y Windows (nunca contenido de archivos ni claves; la carpeta personal se cambia por «~»). Al volver a abrir, se enseña y se elige: «Mandar por correo» (a pepelacor847@gmail.com), «Abrir aviso en GitHub» (formulario rellenado) o «No mandar».
+6. **Mensajes de error claros**: frase normal y entendible; un botón «Ver detalles» muestra la información técnica completa.
+7. **Arranque seguro**: si dos arranques seguidos no terminan, el siguiente abre sin extensiones ni pestañas de la sesión, lo explica y ofrece volver a lo normal.
+8. **Rendimiento**: medir el arranque (hasta ver la ventana y hasta poder escribir), el tiempo de cada frame y los archivos grandes; el objetivo se decide con las cifras delante. La medición entra en los guiones.
+9. **Lo pendiente con límite**: guardar el hexadecimal sin congelar la ventana; «Seguir» sin llenar el deshacer; tabuladores y caracteres anchos con el ajuste de línea; celdas de CSV con saltos de línea.
+10. **Menos ruido en pantalla**: «Seguir» encima del editor solo en .log y .txt (para los demás, en Ver › Seguir el archivo). Repaso del resto de la interfaz y propuesta de lista antes de cambiar nada.
+11. **Linux**: compilación y tests en GitHub Actions hasta que pasen (sin probar en una ventana de Linux). El README dirá que la versión de Linux es experimental y sin garantías, que en Windows sí está probado y que Forja se ofrece tal cual, sin garantías.
+
+Descartado por ahora: **firmar forja.exe** (certificado 200-400 €/año, o Trusted Signing ~10 $/mes si admite particulares en España; SignPath gratis no vale porque PolyForm no es una licencia de código abierto aprobada). El README explicará el aviso de SmartScreen.
+
+No se publican en el repositorio nuestras reglas internas de trabajo (se quitaron de CONTRIBUTING).
+
 ## Publicación en GitHub (decidido en entrevista el 26-12-2026)
 
 - Repositorio **público** `forja` en la cuenta Blocklight-1; el aviso de versión nueva mira ahí (`UPDATES_REPO`).
