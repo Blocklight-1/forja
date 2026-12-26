@@ -9,7 +9,7 @@
 //! Poner o quitar la contraseña (`forja --pdf-clave <entrada> <salida>`, contraseñas actual y nueva por su
 //! entrada, una por línea) va con lopdf, también en un proceso aparte: PDFium no sabe cifrar.
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 use std::fs;
 use std::{
     io::{self, BufRead, Read, Write},

@@ -660,8 +660,9 @@ mod tests {
         assert_eq!(r.len(), 3, "sin repetidos");
         assert_eq!(r[..2], [PathBuf::from("c"), PathBuf::from("a")]);
         let mut s = Settings::default();
-        s.trusted.push("C:\\Dev\\proyecto".into());
-        assert!(s.trusts(std::path::Path::new("c:\\dev\\proyecto\\app")) && !s.trusts(std::path::Path::new("C:\\dev\\proyecto2")));
+        let (t, inside, other) = if cfg!(windows) { ("C:\\Dev\\proyecto", "c:\\dev\\proyecto\\app", "C:\\dev\\proyecto2") } else { ("/Dev/proyecto", "/dev/proyecto/app", "/dev/proyecto2") };
+        s.trusted.push(t.into());
+        assert!(s.trusts(std::path::Path::new(inside)) && !s.trusts(std::path::Path::new(other)));
         assert!(PRESETS.iter().any(|p| p.0 == "NVIDIA NIM" && p.2.starts_with("https://")));
     }
 }

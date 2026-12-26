@@ -831,6 +831,8 @@ mod tests {
         let root = Path::new(r"C:\proyecto");
         assert_eq!(inside(root, "lib/main.dart"), Some(root.join("lib/main.dart")));
         assert_eq!(inside(root, "../secreto.txt"), None);
+        assert_eq!(inside(root, "/etc/passwd"), None);
+        #[cfg(windows)]
         assert_eq!(inside(root, r"C:\Windows\system.ini"), None);
     }
 
