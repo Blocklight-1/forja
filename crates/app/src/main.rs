@@ -1560,6 +1560,7 @@ impl App {
                 Ok(exe) => {
                     let v = self.release.take().map(|r| r.version).unwrap_or_default();
                     self.toasts.update = None;
+                    self.bell_open = false; // si no, su lista tapa «¿Reiniciar ahora?»
                     self.updated = Some((v, exe));
                 }
                 Err(e) => self.toasts.fail("No se pudo actualizar Forja", e),
