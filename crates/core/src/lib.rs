@@ -100,14 +100,12 @@ pub fn is_word(c: char) -> bool {
     class(c) == 2
 }
 
-/// Columnas que ocupa un carácter al dibujarlo: un tabulador 4 (como lo dibuja egui), los anchos (CJK, emojis) 2.
-fn cols_of(c: char) -> usize {
-    if c == '\t' { 4 } else { unicode_width::UnicodeWidthChar::width(c).unwrap_or(1) }
-}
+/// Columnas que ocupa un carácter al dibujarlo (la vista lo mide con la fuente: un tabulador 4, uno ancho 2…).
+pub type ColsOf<'a> = &'a dyn Fn(char) -> usize;
 
 /// Ajuste de línea: dónde empieza (en caracteres) cada fila de la línea `l` partida en filas de `w` columnas.
 /// La primera es siempre 0.
-pub fn row_starts(r: &Rope, l: usize, w: usize) -> Vec<usize> {
+pub fn row_starts(r: &Rope, l: usize, w: usize, cols_of: ColsOf) -> Vec<usize> {
     let n = line_len(r, l);
     if n * 4 <= w {
         return vec![0];
@@ -749,12 +747,12 @@ impl Buffer {
 
     /// ↑↓ con ajuste de línea: `rows` filas de `w` columnas (una línea larga ocupa varias). La meta es la columna
     /// dentro de la fila.
-    pub fn vertical_rows(&mut self, v: usize, extend: bool, rows: isize, w: usize) {
+    pub fn vertical_rows(&mut self, v: usize, extend: bool, rows: isize, w: usize, cols_of: ColsOf) {
         let hidden = self.hidden(v).to_vec();
         let len = self.len();
         self.move_with(v, extend, |r, s| {
             let mut line = r.char_to_line(s.head);
-            let mut st = row_starts(r, line, w);
+            let mut st = row_starts(r, line, w, cols_of);
             let col = s.head - r.line_to_char(line);
             let mut seg = st.partition_point(|&p| p <= col) - 1;
             let goal = s.goal.unwrap_or(col - st[seg]);
@@ -768,7 +766,7 @@ impl Buffer {
                         None if rows < 0 => return (0, None),
                         None => return (len, None),
                         Some(t) => {
-                            st = row_starts(r, t, w);
+                            st = row_starts(r, t, w, cols_of);
                             (line, seg) = (t, if rows > 0 { 0 } else { st.len() - 1 });
                         }
                     }
@@ -1161,13 +1159,16 @@ pub fn step_lines(hidden: &[(usize, usize)], line: usize, n: isize, total: usize
 mod tests {
     use super::*;
 
+    /// Como la vista con una fuente que tiene los caracteres anchos.
+    const WIDE: ColsOf = &|c| if c == '\t' { 4 } else if c.is_ascii() { 1 } else { 2 };
+
     #[test]
     fn row_starts_count_tabs_and_wide_chars() {
         let r = Rope::from_str("abcdefghij\n\tab\tcd\n日本語日本語x\n");
-        assert_eq!(row_starts(&r, 0, 4), vec![0, 4, 8]);
-        assert_eq!(row_starts(&r, 1, 5), vec![0, 2, 4], "cada tabulador ocupa 4");
-        assert_eq!(row_starts(&r, 2, 4), vec![0, 2, 4, 6], "cada carácter ancho ocupa 2");
-        assert_eq!(row_starts(&r, 0, 40), vec![0]);
+        assert_eq!(row_starts(&r, 0, 4, WIDE), vec![0, 4, 8]);
+        assert_eq!(row_starts(&r, 1, 5, WIDE), vec![0, 2, 4], "cada tabulador ocupa 4");
+        assert_eq!(row_starts(&r, 2, 4, WIDE), vec![0, 2, 4, 6], "cada carácter ancho ocupa 2");
+        assert_eq!(row_starts(&r, 0, 40, WIDE), vec![0]);
     }
 
     #[test]
@@ -1370,20 +1371,20 @@ mod tests {
     fn vertical_by_rows() {
         // Filas de 4: «abcdefghij» ocupa 3 (abcd, efgh, ij); «xy», una.
         let mut b = buf("abcdefghij\nxy\n", &[1]);
-        b.vertical_rows(0, false, 1, 4);
+        b.vertical_rows(0, false, 1, 4, WIDE);
         assert_eq!(b.primary(0).head, 5, "baja a la segunda fila de la misma línea");
-        b.vertical_rows(0, false, 1, 4);
+        b.vertical_rows(0, false, 1, 4, WIDE);
         assert_eq!(b.primary(0).head, 9);
-        b.vertical_rows(0, false, 1, 4);
+        b.vertical_rows(0, false, 1, 4, WIDE);
         assert_eq!(b.primary(0).head, 12, "a la línea siguiente, con la columna recortada");
-        b.vertical_rows(0, false, -1, 4);
+        b.vertical_rows(0, false, -1, 4, WIDE);
         assert_eq!(b.primary(0).head, 9, "sube a la última fila de la línea larga, recuerda la columna 1");
-        b.vertical_rows(0, false, -2, 4);
+        b.vertical_rows(0, false, -2, 4, WIDE);
         assert_eq!(b.primary(0).head, 1);
-        b.vertical_rows(0, false, -1, 4);
+        b.vertical_rows(0, false, -1, 4, WIDE);
         assert_eq!(b.primary(0).head, 0, "arriba del todo, al principio");
         b.set_sels(0, vec![Sel::caret(3)]);
-        b.vertical_rows(0, false, 1, 4);
+        b.vertical_rows(0, false, 1, 4, WIDE);
         assert_eq!(b.primary(0).head, 7);
     }
 

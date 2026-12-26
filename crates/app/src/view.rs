@@ -244,7 +244,7 @@ fn hint_width(ui: &egui::Ui, hint: &str, font: &FontId) -> f32 {
 /// Teclas del editor. `true` si cambió el texto o algún cursor.
 /// `wrap`: columnas de cada fila con el ajuste de línea (↑↓ van entonces por filas).
 #[allow(clippy::too_many_arguments)]
-fn key_press(b: &mut Buffer, v: usize, key: Key, m: Modifiers, page: isize, ro: bool, comment: (&str, &str), wrap: Option<usize>) -> bool {
+fn key_press(b: &mut Buffer, v: usize, key: Key, m: Modifiers, page: isize, ro: bool, comment: (&str, &str), wrap: Option<(usize, forja_core::ColsOf)>) -> bool {
     let (ctrl, shift, alt) = (m.command, m.shift, m.alt);
     // Los del editor configurables (Ajustes › Atajos).
     if let Some(id) = crate::keys::editor_action(key, m) {
@@ -269,7 +269,7 @@ fn key_press(b: &mut Buffer, v: usize, key: Key, m: Modifiers, page: isize, ro: 
         return false;
     }
     let vert = |b: &mut Buffer, n: isize| match wrap {
-        Some(w) => b.vertical_rows(v, shift, n, w),
+        Some((w, cols_of)) => b.vertical_rows(v, shift, n, w, cols_of),
         None => b.vertical(v, shift, n),
     };
     match key {
@@ -301,7 +301,7 @@ fn key_press(b: &mut Buffer, v: usize, key: Key, m: Modifiers, page: isize, ro: 
 
 /// Un evento con el editor enfocado. `true` si cambió el texto o algún cursor.
 #[allow(clippy::too_many_arguments)]
-fn handle(ui: &egui::Ui, b: &mut Buffer, v: usize, e: &Event, page: isize, preedit: &mut Option<String>, ro: bool, comment: (&str, &str), wrap: Option<usize>) -> bool {
+fn handle(ui: &egui::Ui, b: &mut Buffer, v: usize, e: &Event, page: isize, preedit: &mut Option<String>, ro: bool, comment: (&str, &str), wrap: Option<(usize, forja_core::ColsOf)>) -> bool {
     match e {
         Event::Text(_) | Event::Paste(_) | Event::Ime(_) if ro => return false,
         Event::Text(t) if t != "\n" && t != "\r" => b.type_text(v, t),
@@ -351,6 +351,14 @@ pub fn editor(
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     let lh = opts.line_height;
     let char_w = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
+    // Columnas de un carácter al partir filas: lo que mide con la fuente frente a un «0» (un carácter sin glifo sale
+    // como un cuadro de una columna). El tabulador, 4, como lo dibuja egui.
+    let ctx = ui.ctx().clone();
+    let cols_of = &|c: char| match c {
+        '\t' => 4,
+        c if c.is_ascii() => 1,
+        c => (ctx.fonts_mut(|f| f.glyph_width(&font, c)) / char_w).round().max(1.0) as usize,
+    };
     let version = d.text.version;
 
     let goto = d.goto.take();
@@ -376,7 +384,7 @@ pub fn editor(
         let ext = d.path.extension().or(d.path.file_name()).unwrap_or_default().to_string_lossy().into_owned();
         let comment = comment_tokens(&ext);
         // Ancho de fila del frame anterior: el de este se calcula después, al dibujar.
-        let wrap = d.wrapped.as_ref().filter(|_| opts.wrap).map(|w| w.1);
+        let wrap = d.wrapped.as_ref().filter(|_| opts.wrap).map(|w| (w.1, cols_of as forja_core::ColsOf));
         let locked = d.locked();
         for e in ui.input(|i| i.filtered_events(&filter)) {
             moved |= handle(ui, &mut d.text, v, &e, page, &mut preedit, locked, comment, wrap);
@@ -419,7 +427,7 @@ pub fn editor(
                 continue;
             }
             v.push(acc);
-            acc += forja_core::row_starts(&d.text.rope, l, w).len();
+            acc += forja_core::row_starts(&d.text.rope, l, w, cols_of).len();
             l += 1;
         }
         v.push(acc);
@@ -438,7 +446,7 @@ pub fn editor(
     let seg_range = |d: &Doc, seg: usize, line: usize| {
         let n = line_len(&d.text.rope, line);
         wrap_cols.map_or((0, n), |w| {
-            let st = forja_core::row_starts(&d.text.rope, line, w);
+            let st = forja_core::row_starts(&d.text.rope, line, w, cols_of);
             (st.get(seg).copied().unwrap_or(n), st.get(seg + 1).copied().unwrap_or(n))
         })
     };
@@ -765,7 +773,7 @@ pub fn editor(
 
         // Rectángulo del cursor principal, aunque esté fuera de la vista.
         let col = primary.head - d.text.rope.line_to_char(cur_line);
-        let seg = wrap_cols.map_or(0, |w| forja_core::row_starts(&d.text.rope, cur_line, w).partition_point(|&s| s <= col) - 1);
+        let seg = wrap_cols.map_or(0, |w| forja_core::row_starts(&d.text.rope, cur_line, w, cols_of).partition_point(|&s| s <= col) - 1);
         let row = pre.map_or(row_of_line(&hidden, cur_line), |p| p[row_of_line(&hidden, cur_line)]) + seg;
         let (s0, s1) = seg_range(d, seg, cur_line);
         let off = if wrap_cols.is_some() { s0 as f32 * char_w } else { 0.0 };
