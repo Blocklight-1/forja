@@ -16,7 +16,7 @@ fn hover_t(ui: &egui::Ui, id: Id, hovered: bool) -> f32 {
     ui.ctx().animate_bool_with_time(id.with("hover"), hovered, ui.style().animation_time)
 }
 
-fn accent(ui: &egui::Ui) -> Color32 {
+pub(crate) fn accent(ui: &egui::Ui) -> Color32 {
     ui.visuals().hyperlink_color
 }
 

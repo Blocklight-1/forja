@@ -32,6 +32,7 @@ mod soak;
 mod crash;
 mod install;
 mod update;
+mod guide;
 mod medir;
 mod seti;
 mod settings;
@@ -86,6 +87,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             medir::mark("contexto gráfico");
+            let first = !forja_config::dir().join("ajustes.json").exists();
             let mut app = App { settings: Settings::load(), safe: crash::begin(), crash_report: crash::pending(), ..Default::default() };
             medir::mark("ajustes y App");
             look::apply(&cc.egui_ctx, &app.settings);
@@ -143,7 +145,8 @@ fn main() -> eframe::Result {
             // Recorte del historial local (30 días, 200 MB), sin que la ventana lo espere.
             std::thread::spawn(|| backup::prune(&backup::root(), backup::KEEP_DAYS, backup::KEEP_BYTES));
             let quiet = app.safe || app.soak.is_some() || app.measure.is_some() || app.settings.muted.iter().any(|m| m == "instalar");
-            app.ask_install = (!quiet && install::offer()).then_some(false);
+            app.first_run = (first && app.soak.is_none() && app.measure.is_none()).then(guide::Guide::new);
+            app.ask_install = (!quiet && app.first_run.is_none() && install::offer()).then_some(false);
             medir::mark("sesión abierta");
             Ok(Box::new(app))
         }),
@@ -282,6 +285,8 @@ struct App {
     started: bool,
     /// Preguntar si instalar Forja en el equipo: `Some(acceso en el escritorio)` mientras se pregunta.
     ask_install: Option<bool>,
+    /// La guía de la primera vez, mientras se enseña.
+    first_run: Option<guide::Guide>,
     /// Pestañas cerradas, la última al final (Ctrl+Mayús+T).
     closed: Vec<PathBuf>,
     history: Option<(PathBuf, Result<Vec<git::Commit>, String>)>,
@@ -1394,6 +1399,7 @@ impl App {
 impl App {
     /// El arranque seguro y el informe del último cierre de golpe, cada uno en su ventanita hasta que se elige.
     fn notices(&mut self, ctx: &egui::Context) {
+        self.guide(ctx);
         if self.safe && !self.safe_dismissed {
             let mut normal = false;
             egui::Window::new(format!("{} Arranque seguro", ph::SHIELD_CHECK)).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_TOP, [0.0, 60.0]).show(ctx, |ui| {

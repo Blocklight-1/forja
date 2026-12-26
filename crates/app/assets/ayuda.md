@@ -465,6 +465,7 @@ Estos son los de serie; se pueden cambiar en Ajustes › Atajos.
 
 ## Instalar y actualizar
 
+- **La primera vez** que abres Forja sale una guía corta (se puede saltar): claro u oscuro y diseño, instalarla en el equipo, añadir una IA y abrir una carpeta.
 - **Instalar en el equipo**: si abres `forja.exe` desde otra carpeta (por ejemplo, Descargas), Forja pregunta una vez si instalarse: se copia en `%LOCALAPPDATA%\Programs\Forja`, con acceso en el menú Inicio (y en el escritorio, si marcas la casilla) y en «Abrir con», sin ser administrador. «No volver a preguntar» lo deja para Ajustes › General › Sistema, donde también está **Instalar en este equipo**.
 - **Desinstalar**: desde Configuración › Aplicaciones de Windows. Borra el programa, sus accesos y «Abrir con», y pregunta si borrar también tus ajustes.
 - **Actualizar**: al abrir, Forja mira si hay una versión nueva (se quita en Ajustes › General). Si la hay, la campana lo dice con **Actualizar**: la baja, comprueba que su huella coincide con la que da GitHub y la cambia por la que usas, esté donde esté (instalada, suelta o portátil). Luego pregunta si reiniciar; si no, la nueva se usa la próxima vez. Tus ajustes no se tocan. Si la carpeta no deja escribir, instala Forja y actualiza desde la instalada.

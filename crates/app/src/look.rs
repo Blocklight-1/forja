@@ -434,7 +434,7 @@ fn colors_ui(ui: &mut egui::Ui, p: &mut Page) {
 }
 
 /// Miniatura de un diseño para elegirlo.
-fn thumb(painter: &egui::Painter, rect: egui::Rect, l: &Look, dark: bool, selected: bool) {
+pub(crate) fn thumb(painter: &egui::Painter, rect: egui::Rect, l: &Look, dark: bool, selected: bool) {
     let c = colors(l, dark);
     let r = CornerRadius::same(l.corners.min(6));
     painter.rect_filled(rect, r, rgb(c.editor));
