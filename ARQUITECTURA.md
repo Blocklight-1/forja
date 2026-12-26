@@ -236,20 +236,26 @@ Cada hito acaba con una medición de RAM (memoria privada, ventana maximizada co
 | 12 | Sin extensiones, lo mismo que justo antes del hito, medidos uno junto al otro: ventana pequeña 34,7 (antes 34,7); maximizada en el monitor del portátil (1920×1080 al 125 %) 44,4 (antes 44,0). Con extensiones de VS Code instaladas sube lo que pesan sus datos: +3–4 MB con la de JavaScript (gramática grande y snippets), +0,2 MB con una gramática pequeña. Con el diseño 1 (fuentes de Windows) unos 41 MB en ventana pequeña. Exe de 25 MB (23 antes de las extensiones con código). En reposo, CPU a cero |
 | 13 | Medido uno junto al otro con la versión de antes del hito (`medir-ram.ps1`: diseño 7, archivo pequeño, sin extensiones): ventana pequeña 38,1 (antes 38,1); maximizada 45,5 (antes 45,3). Las cifras absolutas son algo más altas que en el hito 12 porque el guion abre un `.rs` con colores en vez de un texto. Exe de 33,0 MB (25,0 antes: +3,9 PDFium comprimido, +1,2 pdfium-render, +1,2 el terminal, +1,3 formatos de imagen, +0,3 wry). Cerrados, los visores web, de PDF y de imágenes no gastan nada; abiertos, visor web ~100 MB en 6 procesos y motor de PDF ~4 MB. Prueba de uso largo: no crece (45,1 → 45,4 MB en 50 s) |
 | 14 | Medido uno junto al otro con la versión de antes del hito (`medir-ram.ps1`): ventana pequeña 38,1 (antes 38,1); maximizada 45,6 (antes 45,5). Exe de 34,6 MB (33,0 antes: +1,1 lopdf y sus dependencias, el resto lo nuevo). Cerrados, los visores nuevos (CSV, hexadecimal, respuesta .http) no gastan nada; abierto, el hexadecimal guarda solo los trozos de 64 KB que se ven. Prueba de uso largo: no crece (45,2 → 38,1 MB en 50 s) |
+| 15 | Medido uno junto al otro con la versión de antes del hito (`medir-ram.ps1`): ventana pequeña 38,3 (antes 38,3); maximizada 45,9 (antes 45,6). Con mirar la versión dentro del proceso subía ~1,1 MB: por eso va aparte. Prueba de uso largo: no crece (45,7 → 41,9 MB) |
 | 10 | 37,5 MB con un archivo pequeño (el editor anterior, 37,7). Con uno de 100 000 líneas: 39–41 MB, se abre en menos de 1,5 s y en reposo gasta un tic de CPU cada 10 s; el anterior tardaba más de 4 s en abrirlo, gastaba 640 MB, 1,5 s de CPU cada 10 s en reposo y ~130 ms por AvPág (ahora ~35 ms, lo mismo que un frame vacío de egui en este equipo) |
 
-Pendiente tras el hito 14:
+Pendiente tras el hito 15:
+- Sin probar: el informe con un panic de verdad, «Mandar por correo» / «Abrir aviso en GitHub», el acceso en el escritorio y la instalación en Linux (solo se compila).
+- Rendimiento: el arranque depende sobre todo de eframe (ventana y OpenGL); bajar AvPág en archivos enormes con colores pediría colorear en otro hilo.
+- Proyecto de cada archivo (LSP) guardado: si se crea un Cargo.toml (o similar) con el archivo abierto, no se entera hasta reabrir Forja.
+- Hexadecimal: si se cierra Forja a media copia del original, la copia queda a medias (el original intacto).
+- Linux: experimental, sin probar en una ventana. Firmar el exe, el depurador y el «modo guion», más adelante.
+
+Pendiente tras el hito 14 (lo que sigue abierto):
 - GitHub: probado solo hasta rechazar un token falso; falta probar con un token de verdad publicar y clonar. El inicio de sesión con código (github.com/login/device), más adelante.
 - Mensaje de commit con la IA: probado el botón y su aviso, no la llamada al modelo (gasta la cuenta del usuario).
-- Hexadecimal: guardar es síncrono (con archivos de GB la copia del original congela la ventana unos segundos); solo sobrescribe bytes, sin insertar ni borrar.
-- CSV: una fila por línea (las celdas entre comillas con saltos de línea dentro se ven partidas).
 - .http: sin variables ni entornos.
-- Seguir: lo añadido entra en el deshacer; con un registro muy hablador, añadir sin historial.
 - Terminal: el ratón en modo X10 solo hasta la columna 95.
 - Atajos: los básicos del editor (flechas, Inicio/Fin, deshacer, seleccionar todo) siguen fijos.
-- Lo de antes que sigue: tabuladores y caracteres anchos al partir con el ajuste de línea, pistas en línea hasta 5000 líneas, paréntesis de colores en cadenas, gestos sin probar (selección en columna, soltar archivos), repositorio para el aviso de versiones, Linux sin compilar.
+- Hexadecimal: solo sobrescribe bytes, sin insertar ni borrar.
+- Lo de antes que sigue: pistas en línea hasta 5000 líneas, paréntesis de colores en cadenas, gestos sin probar (selección en columna, soltar archivos).
 
-## Plan del hito 15: fallos, rendimiento y facilidad de uso (decidido en entrevista el 26-12-2026, sin empezar; el prompt está en PROMPT_HITO_15.md, solo en local)
+## Hito 15: fallos, rendimiento y facilidad de uso (decidido en entrevista el 26-12-2026, hecho el 26-12-2026; v0.15.0)
 
 1. **Instalarse en una carpeta fija**: si el exe se abre fuera de `%LOCALAPPDATA%\Programs\Forja`, pregunta una vez «¿Instalar Forja en este equipo?» (sí / ahora no / no volver a preguntar); también desde Ajustes. Crea acceso en Inicio y, con casilla, en el escritorio; se apunta en «Abrir con»; sale en Configuración › Aplicaciones para desinstalarlo (borra exe, accesos y «Abrir con», y pregunta si borrar también los ajustes). Sin administrador.
 2. **Actualizarse desde Forja**: mirar si hay versión nueva pasa a estar activado de serie (una consulta a GitHub al abrir; se quita en Ajustes › General). Aviso en la campana con «Actualizar»: descarga en segundo plano, comprueba la huella SHA-256 de GitHub y pregunta «¿Reiniciar ahora?» (vuelven pestañas y lo no guardado); si no, se cambia al cerrar Forja.
@@ -274,6 +280,18 @@ Decidido durante el hito (26-12-2026):
 - Rendimiento: como máximo, **no empeorar** (`medir-rendimiento.ps1` marca en rojo lo que pase de: ventana 300 ms; poder escribir 500 ms con un archivo pequeño y 700 ms con uno grande; frame p95 5 ms en uno pequeño o en un texto de 20 MB, 50 ms bajando por un .rs de 100 000 líneas). Como objetivo, **bajar en todo**: lista de lo que más probablemente ahorra a lo que menos, y pruebas por lotes.
 - Menos ruido: fuera «sin servidor de lenguaje para este archivo»; si falta el servidor, «Sin rust-analyzer» y la explicación al pasar el ratón; la ruta bajo las pestañas solo si el archivo está en una subcarpeta (o hay símbolos que enseñar).
 - `graphify-out/` (grafo del código hecho con graphify, solo análisis local) queda fuera de git.
+
+Cómo quedó (lo que no estaba en el plan):
+- Rendimiento: lo que más costaba era `project_root` del cliente LSP (decenas de comprobaciones en el disco, varias veces por frame en cualquier archivo con lenguaje): ahora se guarda por archivo y carpeta abierta. Frame con un .rs pequeño, de ~50 ms a ~1 ms. Abrir archivos grandes: sin copiar el texto, los caracteres de control se cuentan por bytes y los `\r\n` se quitan en el sitio. `--medir <s> <salida>` (medir.rs) y `medir-rendimiento.ps1` (tres veces cada caso, la mejor; límites en rojo). Cifras al acabar (portátil, la mejor de 3): ventana 120 ms y escribir 215 ms con un .rs pequeño (frame 0,7 ms); .rs de 100 000 líneas, ventana 192, escribir 298, frame medio 14 ms bajando 40 líneas por frame (colorear 9,5); texto de 20 MB, ventana 246, escribir 346, frame 1,4 ms. Lo que queda es de eframe (crear la ventana y OpenGL, ~100–190 ms) y de maquetar y colorear las líneas nuevas.
+- Mirar la versión nueva va en un proceso aparte (`forja --mirar-version`): HTTPS dentro de Forja dejaba ~1,1 MB de RAM para siempre.
+- Errores: `Toasts::fail(qué, error)` y `parts::error_label` traducen los códigos de sistema más comunes (no existe, sin permiso, abierto por otro, disco lleno, ya existe, red); el resto, frase sin causa y «Ver detalles».
+- Informe de cierre: hook de panic solo en el hilo de la ventana; quita de lo que va entre comillas invertidas lo largo o con espacios (trozos de texto) y cambia la carpeta personal por «~»; Windows y su compilación salen del registro. Arranque seguro: `arranques-sin-acabar` en la carpeta de datos; en modo seguro la sesión ni se abre ni se guarda al cerrar.
+- Instalar: `install.rs`; accesos directos con WScript.Shell desde PowerShell (sin más dependencias); `FORJA_NOMBRE` cambia el nombre para probar sin tocar la instalación de verdad; «Abrir con» va por el nombre del exe. Los reinicios (instalar, actualizar, volver a lo normal) salen del Job Object (`JOB_OBJECT_LIMIT_BREAKAWAY_OK` + `CREATE_BREAKAWAY_FROM_JOB`); antes morían con la Forja que los abría.
+- Actualizar: `update.rs`; huella del campo `digest` de la API de GitHub; el exe en marcha se renombra a `.viejo` y se borra al abrir la siguiente vez. `no_updates` sustituye a `check_updates` (que ya no se lee).
+- Guía de la primera vez: sale si no había `ajustes.json`; instala sin reiniciar.
+- Ajuste de línea: el ancho de cada carácter se mide con la fuente (un carácter sin glifo sale como un cuadro de una columna).
+- `graphify-out/` (grafo del código, solo análisis local) fuera de git.
+- Probado en la ventana: barra oscura, «Seguir» y Ver › Seguir el archivo, ajuste con tabuladores y anchos, CSV con saltos de línea, «Ver detalles», informe de cierre, arranque seguro y «Volver a lo normal», guía, instalar y desinstalar (con el nombre ForjaPrueba). Sin probar: el hook con un panic de verdad, «Mandar por correo» y «Abrir aviso en GitHub» (abren el navegador o el correo), «Abrir carpeta…» de la guía (diálogo de rustyfiles) y el acceso en el escritorio.
 
 Descartado por ahora: **firmar forja.exe** (certificado 200-400 €/año, o Trusted Signing ~10 $/mes si admite particulares en España; SignPath gratis no vale porque PolyForm no es una licencia de código abierto aprobada). El README explicará el aviso de SmartScreen.
 
