@@ -77,10 +77,14 @@ fn main() -> eframe::Result {
         "Forja",
         options,
         Box::new(|cc| {
+            medir::mark("contexto gráfico");
             let mut app = App { settings: Settings::load(), ..Default::default() };
+            medir::mark("ajustes y App");
             look::apply(&cc.egui_ctx, &app.settings);
             keys::refresh_labels(&app.settings.keys);
+            medir::mark("apariencia y fuentes");
             app.load_extensions();
+            medir::mark("extensiones");
             app.side_open = app.settings.look.explorer != Side::Hidden;
             app.chat.model = app.settings.default_model.as_deref().and_then(|m| m.split_once('/')).map(|(p, m)| (p.into(), m.into()));
             // El hilo de cada servidor LSP despierta la ventana cuando llega algo.
@@ -126,6 +130,7 @@ fn main() -> eframe::Result {
             }
             // Recorte del historial local (30 días, 200 MB), sin que la ventana lo espere.
             std::thread::spawn(|| backup::prune(&backup::root(), backup::KEEP_DAYS, backup::KEEP_BYTES));
+            medir::mark("sesión abierta");
             Ok(Box::new(app))
         }),
     )

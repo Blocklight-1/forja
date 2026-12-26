@@ -7,6 +7,14 @@ use std::time::Instant;
 
 /// Cuándo empezó el proceso (lo pone `main` al arrancar).
 pub(crate) static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+/// Pasos del arranque y cuándo acabó cada uno, en ms desde `START`.
+static MARKS: std::sync::Mutex<Vec<(&'static str, f64)>> = std::sync::Mutex::new(Vec::new());
+
+/// Apunta que acaba de terminar un paso del arranque (cuesta lo mismo midiendo o no).
+pub(crate) fn mark(step: &'static str) {
+    let ms = START.get().map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
+    MARKS.lock().unwrap().push((step, ms));
+}
 
 pub(crate) struct Measure {
     until: f64,
@@ -14,12 +22,14 @@ pub(crate) struct Measure {
     window: Option<f64>,
     ready: Option<f64>,
     frames: Vec<f64>,
+    /// Lo que tardaron los dos primeros frames.
+    first: Vec<f64>,
     step: usize,
 }
 
 impl Measure {
     pub(crate) fn new(secs: f64, out: PathBuf) -> Measure {
-        Measure { until: secs, out, window: None, ready: None, frames: Vec::new(), step: 0 }
+        Measure { until: secs, out, window: None, ready: None, frames: Vec::new(), first: Vec::new(), step: 0 }
     }
 }
 
@@ -32,18 +42,19 @@ impl App {
         ctx.request_repaint();
         // eframe enseña la ventana al acabar el primer frame.
         if m.window.is_none() {
-            m.window = Some(since);
+            (m.window, m.first) = (Some(since), vec![ms]);
             return;
         }
         let Some(d) = self.docs.get_mut(self.active) else { return };
         if m.ready.is_none() {
             m.ready = Some(since);
+            m.first.push(ms);
             m.until += ctx.input(|i| i.time);
             return;
         }
         m.frames.push(ms);
         let line = (m.step * 40) % d.text.rope.len_lines().max(1);
-        let b = d.text.rope.line_to_byte(line);
+        let b = d.text.rope.line_to_char(line);
         d.reveal = Some((b, b));
         m.step += 1;
         if ctx.input(|i| i.time) < m.until {
@@ -52,7 +63,9 @@ impl App {
         let mut f = m.frames.clone();
         f.sort_by(f64::total_cmp);
         let pct = |p: f64| f[((f.len() - 1) as f64 * p) as usize];
-        let text = format!(
+        let mut text: String = MARKS.lock().unwrap().iter().map(|(s, ms)| format!("{s} {ms:.0} ms\n")).collect();
+        text += &format!("primer frame {:.0} ms\nsegundo frame {:.0} ms\n", m.first.first().unwrap_or(&0.0), m.first.get(1).unwrap_or(&0.0));
+        text += &format!(
             "ventana {:.0} ms\nescribir {:.0} ms\nframes {}\nmedia {:.2} ms\np50 {:.2} ms\np95 {:.2} ms\nmax {:.2} ms\n",
             m.window.unwrap_or(0.0),
             m.ready.unwrap_or(0.0),

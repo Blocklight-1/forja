@@ -809,6 +809,10 @@ pub struct Lsp {
     pub wake: Wake,
     /// Carpeta abierta en el editor: raíz de reserva para archivos fuera de cualquier proyecto.
     pub folder: Option<PathBuf>,
+    /// Proyecto de cada archivo y la carpeta abierta con la que se calculó: mirarlo en el disco cuesta decenas de
+    /// comprobaciones y se pregunta varias veces en cada frame.
+    // shortcut: no se entera si se crea un Cargo.toml (o similar) con el archivo abierto; vale al abrir de nuevo Forja.
+    roots: std::cell::RefCell<HashMap<PathBuf, (Option<PathBuf>, PathBuf)>>,
 }
 
 impl Default for Lsp {
@@ -819,7 +823,7 @@ impl Default for Lsp {
             let lang = table.get(&ext).map_or(ext.clone(), |(l, _)| l.clone());
             table.insert(ext, (lang, cmd));
         }
-        Lsp { table, servers: HashMap::new(), wake: Arc::new(|| {}), folder: None }
+        Lsp { table, servers: HashMap::new(), wake: Arc::new(|| {}), folder: None, roots: Default::default() }
     }
 }
 
@@ -827,7 +831,16 @@ impl Lsp {
     /// (lenguaje, clave del servidor) de este archivo.
     fn key(&self, path: &Path) -> Option<(String, (String, PathBuf))> {
         let (lang, cmd) = self.table.get(&path.extension()?.to_string_lossy().to_lowercase())?.clone();
-        Some((lang, (cmd, project_root(path, self.folder.as_deref()))))
+        let mut roots = self.roots.borrow_mut();
+        let root = match roots.get(path).filter(|(f, _)| *f == self.folder) {
+            Some((_, r)) => r.clone(),
+            None => {
+                let r = project_root(path, self.folder.as_deref());
+                roots.insert(path.to_path_buf(), (self.folder.clone(), r.clone()));
+                r
+            }
+        };
+        Some((lang, (cmd, root)))
     }
 
     /// El servidor de este archivo, arrancándolo la primera vez. `None` si no hay o no se pudo arrancar.
