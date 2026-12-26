@@ -106,13 +106,7 @@ Cada versión se mide igual (`medir-ram.ps1`, `prueba-larga.ps1`) y no se public
 </tr>
 </table>
 
-<div align="center">
-<img src="docs/capturas/csv.png" alt="Un CSV abierto como tabla" width="440">
-<img src="docs/capturas/http.png" alt="Una petición .http con su respuesta" width="440">
-<br>
-<img src="docs/capturas/hex.png" alt="El visor hexadecimal" width="440">
-<img src="docs/capturas/oscuro.png" alt="Forja en modo oscuro" width="440">
-</div>
+<!-- capturas: csv, http, hex y oscuro (pendientes) -->
 
 Y además: paleta de órdenes, pendientes (TODO/FIXME) del proyecto, sesión por carpeta, modo restringido para carpetas en las que aún no confías, modo portátil (todo en una carpeta junto al exe), extensiones con código en WebAssembly aislado y una guía completa con `F1`.
 
