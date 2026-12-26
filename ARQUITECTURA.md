@@ -249,7 +249,7 @@ Pendiente tras el hito 14:
 - Atajos: los básicos del editor (flechas, Inicio/Fin, deshacer, seleccionar todo) siguen fijos.
 - Lo de antes que sigue: tabuladores y caracteres anchos al partir con el ajuste de línea, pistas en línea hasta 5000 líneas, paréntesis de colores en cadenas, gestos sin probar (selección en columna, soltar archivos), repositorio para el aviso de versiones, Linux sin compilar.
 
-## Plan del hito 15: fallos, rendimiento y facilidad de uso (decidido en entrevista el 26-12-2026, sin empezar)
+## Plan del hito 15: fallos, rendimiento y facilidad de uso (decidido en entrevista el 26-12-2026, sin empezar; el prompt está en PROMPT_HITO_15.md, solo en local)
 
 1. **Instalarse en una carpeta fija**: si el exe se abre fuera de `%LOCALAPPDATA%\Programs\Forja`, pregunta una vez «¿Instalar Forja en este equipo?» (sí / ahora no / no volver a preguntar); también desde Ajustes. Crea acceso en Inicio y, con casilla, en el escritorio; se apunta en «Abrir con»; sale en Configuración › Aplicaciones para desinstalarlo (borra exe, accesos y «Abrir con», y pregunta si borrar también los ajustes). Sin administrador.
 2. **Actualizarse desde Forja**: mirar si hay versión nueva pasa a estar activado de serie (una consulta a GitHub al abrir; se quita en Ajustes › General). Aviso en la campana con «Actualizar»: descarga en segundo plano, comprueba la huella SHA-256 de GitHub y pregunta «¿Reiniciar ahora?» (vuelven pestañas y lo no guardado); si no, se cambia al cerrar Forja.
@@ -262,6 +262,13 @@ Pendiente tras el hito 14:
 9. **Lo pendiente con límite**: guardar el hexadecimal sin congelar la ventana; «Seguir» sin llenar el deshacer; tabuladores y caracteres anchos con el ajuste de línea; celdas de CSV con saltos de línea.
 10. **Menos ruido en pantalla**: «Seguir» encima del editor solo en .log y .txt (para los demás, en Ver › Seguir el archivo). Repaso del resto de la interfaz y propuesta de lista antes de cambiar nada.
 11. **Linux**: compilación y tests en GitHub Actions hasta que pasen (sin probar en una ventana de Linux). El README dirá que la versión de Linux es experimental y sin garantías, que en Windows sí está probado y que Forja se ofrece tal cual, sin garantías.
+
+Precisiones (misma entrevista):
+- El informe al cerrarse de golpe recoge solo los errores de Forja (panics de Rust); los cierres nativos (controlador gráfico, visor web) quedan sin informe y sin volcados de memoria.
+- «Actualizar» cambia el exe donde esté (instalado, suelto o portátil); si la carpeta no deja escribir, ofrece instalar. Nunca toca la configuración del usuario: los ajustes viven en `%APPDATA%\forja` o en `portable`, fuera del exe, y debe quedar probado.
+- Mirar si hay versión nueva activado de serie también para quien ya tiene `ajustes.json` con `check_updates: false` guardado (es el valor que se guardaba antes de que existiera la opción): hace falta un campo nuevo o una migración.
+- Al acabar, la sesión publica la v0.15.0 en GitHub (push, compilación automática en verde en Windows y Linux, versión con `forja.exe` hecha con gh, README y CHANGELOG al día).
+- Las pruebas en la ventana siguen como hasta ahora (pantalla completa, lo más corto posible). Se contempló un «modo guion» (`forja --guion pasos.txt` que ejecuta clics, teclas y capturas por dentro sin tocar el ratón del usuario) y se dejó para más adelante.
 
 Descartado por ahora: **firmar forja.exe** (certificado 200-400 €/año, o Trusted Signing ~10 $/mes si admite particulares en España; SignPath gratis no vale porque PolyForm no es una licencia de código abierto aprobada). El README explicará el aviso de SmartScreen.
 
